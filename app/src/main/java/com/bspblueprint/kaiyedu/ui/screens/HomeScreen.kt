@@ -52,7 +52,7 @@ fun HomeScreen(
         FeatureHighlight("listen_doc", "Listen Anywhere", "Hands-free audio TTS", Color(0xFF0891B2), Icons.Rounded.Headphones),
         FeatureHighlight("scan_ocr", "Scan to Text", "OCR camera capture", Color(0xFF7C3AED), Icons.Rounded.DocumentScanner),
         FeatureHighlight("sign_pdf", "Sign PDFs", "Draw & place e-sign", Color(0xFFDB2777), Icons.Rounded.Draw),
-        FeatureHighlight("edit_pdf", "Edit Unlimited", "Zero page limits", Color(0xFFE11D48), Icons.Rounded.EditDocument),
+        FeatureHighlight("edit_pdf", "Edit Unlimited", "Zero page limits", Color(0xFFE11D48), Icons.Rounded.EditNote),
         FeatureHighlight("edit_convert", "1-Step Convert", "Edit & export PDF", Color(0xFF2563EB), Icons.Rounded.Autorenew),
         FeatureHighlight("translate_doc", "Instant Translate", "12+ languages offline", Color(0xFF0D9488), Icons.Rounded.Translate)
     )

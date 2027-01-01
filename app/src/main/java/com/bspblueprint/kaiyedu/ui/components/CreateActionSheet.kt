@@ -35,7 +35,7 @@ fun CreateActionBottomSheet(
     )
 
     val pdfStudio = listOf(
-        QuickToolItem("edit_pdf", "Edit PDF", "Unlimited", Color(0xFFE11D48), Icons.Rounded.EditDocument),
+        QuickToolItem("edit_pdf", "Edit PDF", "Unlimited", Color(0xFFE11D48), Icons.Rounded.EditNote),
         QuickToolItem("sign_pdf", "Sign PDF", "E-Signature", Color(0xFFDB2777), Icons.Rounded.Draw),
         QuickToolItem("edit_convert", "1-Step PDF", "Edit+Convert", Color(0xFF2563EB), Icons.Rounded.Autorenew),
         QuickToolItem("compress_pdf", "Compress", "Shrink size", Color(0xFFD97706), Icons.Rounded.Compress),

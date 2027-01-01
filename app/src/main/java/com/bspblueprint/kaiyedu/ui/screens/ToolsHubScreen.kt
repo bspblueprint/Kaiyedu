@@ -29,7 +29,7 @@ fun ToolsHubScreen(onToolSelected: (String) -> Unit) {
         QuickToolItem("listen_doc", "Listen to Documents", "Read any PDF/Office file aloud anywhere", Color(0xFF0891B2), Icons.Rounded.Headphones),
         QuickToolItem("scan_ocr", "Scan to Editable Text", "Convert camera scans & photos via OCR", Color(0xFF7C3AED), Icons.Rounded.DocumentScanner),
         QuickToolItem("sign_pdf", "Sign PDFs Effortlessly", "Draw once, tap the spot on the page", Color(0xFFDB2777), Icons.Rounded.Draw),
-        QuickToolItem("edit_pdf", "Edit PDFs Unlimited", "Add text anywhere on a page", Color(0xFFE11D48), Icons.Rounded.EditDocument),
+        QuickToolItem("edit_pdf", "Edit PDFs Unlimited", "Add text anywhere on a page", Color(0xFFE11D48), Icons.Rounded.EditNote),
         QuickToolItem("edit_convert", "Edit & Convert in 1 Step", "Edit the text of any file & export PDF", Color(0xFF2563EB), Icons.Rounded.Autorenew),
         QuickToolItem("translate_doc", "Translate Instantly", "Offline translation across 12+ languages", Color(0xFF0D9488), Icons.Rounded.Translate),
         QuickToolItem("compress_pdf", "Compress PDF Size", "Shrink large PDFs with quality presets", Color(0xFFD97706), Icons.Rounded.Compress),

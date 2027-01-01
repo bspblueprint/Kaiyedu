@@ -76,7 +76,7 @@ jobs:
         if: failure()
         run: |
           [ -f build.log ] || exit 0
-          why=$(grep -E '^e:|What went wrong|^> |error:|FAILED|Exception:' build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          why=$(grep -E '^e:|What went wrong|^> [^T]|^ +> |error:|FAILED|Exception:' build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=Build log::$why"
 
   # Android 11 is the Realme X; Android 15 stands in for the Pixel 9a.
