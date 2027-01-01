@@ -84,7 +84,11 @@ class OnPhoneTest {
         assertEquals(2, pages.count)
         val first = pages.render(0)!!
         val rows = (0 until first.height).filter { Color.red(first.getPixel(first.width * 8 / 10, it)) > 200 && Color.green(first.getPixel(first.width * 8 / 10, it)) < 80 }
-        assertTrue("red rows ${rows.firstOrNull()}..${rows.lastOrNull()} of ${first.height}", rows.size > 40 && rows.first() < first.height / 5)
+        assertTrue("red rows ${rows.firstOrNull()}..${rows.lastOrNull()} of ${first.height}", rows.size > 40)
+        // one inch from the top and from the left, as in the document
+        assertEquals(72f / 842, rows.first().toFloat() / first.height, 0.01f)
+        val left = (0 until first.width).first { Color.red(first.getPixel(it, rows[3])) > 200 && Color.green(first.getPixel(it, rows[3])) < 80 }
+        assertEquals(72f / 595, left.toFloat() / first.width, 0.01f)
         assertTrue(!red(pages.render(0)!!, 0.5f, 0.5f))
         assertTrue("Second" in engine.extractText(one))
         // a workbook prints each sheet and joins them

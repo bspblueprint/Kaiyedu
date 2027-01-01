@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -31,7 +32,8 @@ object PagePrinter {
     suspend fun save(context: Context, pages: List<OfficePage>, targets: List<File>) = withContext(Dispatchers.Main) {
         var view = OfficeWeb.create(context)
         try {
-            for ((page, target) in pages.zip(targets)) {
+            for ((original, target) in pages.zip(targets)) {
+                val page = withMargins(original)
                 if (!attempt(view, page, target)) {
                     // now and then a web view stops answering; a new one works
                     view.destroy()
@@ -42,6 +44,15 @@ object PagePrinter {
         } finally {
             view.destroy()
         }
+    }
+
+    /**
+     * The margins go into the page's own style. Android's print margins can't be trusted: some versions make them
+     * four times too large, and with Word's usual margins that leaves no page at all and printing never ends.
+     */
+    private fun withMargins(page: OfficePage): OfficePage {
+        val style = "@page{margin:" + page.margins.joinToString(" ") { String.format(Locale.ROOT, "%.1fpt", it) } + "}"
+        return OfficePage(page.name, page.html.replaceFirst("</style>", "$style</style>"), page.width, page.height, page.margins)
     }
 
     private suspend fun attempt(view: WebView, page: OfficePage, target: File): Boolean = withTimeoutOrNull(25_000) {
@@ -61,11 +72,10 @@ object PagePrinter {
 
     private suspend fun print(view: WebView, page: OfficePage, target: File) = suspendCancellableCoroutine<Unit> { wait ->
         fun mils(points: Float) = (points / 72 * 1000).toInt()
-        val (top, right, bottom, left) = page.margins
         val look = PrintAttributes.Builder()
             .setMediaSize(PrintAttributes.MediaSize("page", "page", mils(page.width), mils(page.height)))
             .setResolution(PrintAttributes.Resolution("pdf", "pdf", 300, 300))
-            .setMinMargins(PrintAttributes.Margins(mils(left), mils(top), mils(right), mils(bottom)))
+            .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
             .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
             .build()
         val adapter = view.createPrintDocumentAdapter("document")
