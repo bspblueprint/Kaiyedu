@@ -40,6 +40,7 @@ import kotlin.math.min
 /** Something the person puts on a page of an existing PDF by tapping the spot. */
 sealed interface Stamp {
     data class Signature(val bitmap: Bitmap) : Stamp
+    data class Picture(val bitmap: Bitmap) : Stamp
     data class Words(val text: String, val sizePt: Float = 12f) : Stamp
 }
 
@@ -144,18 +145,76 @@ class PdfProcessorEngine(private val context: Context) {
                         bitmap = stamp.bitmap
                         width = min(150f, box.shownWidth * 0.4f)
                     }
+                    is Stamp.Picture -> {
+                        bitmap = stamp.bitmap
+                        width = min(bitmap.width.toFloat(), box.shownWidth * 0.45f)
+                    }
                     is Stamp.Words -> {
                         bitmap = drawWords(stamp, box.shownWidth * 0.9f)
                         width = bitmap.width / WORDS_SCALE
                     }
                 }
                 val m = PageGeometry.stampMatrix(box, fx, fy, width, width * bitmap.height / bitmap.width)
-                val image = LosslessFactory.createFromImage(document, bitmap)
+                val image = if (bitmap.hasAlpha()) LosslessFactory.createFromImage(document, bitmap) else {
+                    JPEGFactory.createFromByteArray(document, ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray())
+                }
                 PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND, true, true).use {
                     it.drawImage(image, Matrix(m[0], m[1], m[2], m[3], m[4], m[5]))
                 }
                 document.save(temp)
             }
+        }
+    }
+
+    /** Opens the PDF, changes one thing and saves it. */
+    private suspend fun edit(inputFile: File, outputFile: File, change: (PDDocument) -> Unit) = withContext(Dispatchers.IO) {
+        writeSafely(outputFile) { temp ->
+            open(inputFile).use { document ->
+                if (document.isEncrypted) throw IOException("This PDF is protected against changes.")
+                change(document)
+                document.save(temp)
+            }
+        }
+    }
+
+    /** The text on a page that can be changed. Scanned pages have none. */
+    suspend fun textBlocks(file: File, pageIndex: Int): List<TextBlock> = withContext(Dispatchers.IO) {
+        open(file).use { PdfTextEditor(it, it.getPage(pageIndex), PhoneTextDrawer).blocks() }
+    }
+
+    suspend fun changeText(inputFile: File, outputFile: File, pageIndex: Int, block: Int, change: TextChange) =
+        edit(inputFile, outputFile) { PdfTextEditor(it, it.getPage(pageIndex), PhoneTextDrawer).change(block, change) }
+
+    suspend fun deleteText(inputFile: File, outputFile: File, pageIndex: Int, block: Int) =
+        edit(inputFile, outputFile) { PdfTextEditor(it, it.getPage(pageIndex), PhoneTextDrawer).delete(block) }
+
+    suspend fun turnPage(inputFile: File, outputFile: File, pageIndex: Int) =
+        edit(inputFile, outputFile) { it.getPage(pageIndex).apply { rotation = (rotation + 90) % 360 } }
+
+    suspend fun deletePage(inputFile: File, outputFile: File, pageIndex: Int) =
+        edit(inputFile, outputFile) { it.removePage(pageIndex) }
+
+    suspend fun movePage(inputFile: File, outputFile: File, pageIndex: Int, up: Boolean) = edit(inputFile, outputFile) { document ->
+        val page = document.getPage(pageIndex)
+        // a page can take these from its place in the file, so write them on the page itself before it moves
+        page.resources = page.resources
+        page.mediaBox = page.mediaBox
+        page.cropBox = page.cropBox
+        page.rotation = page.rotation
+        document.pages.remove(page)
+        if (up) document.pages.insertBefore(page, document.getPage(pageIndex - 1)) else document.pages.insertAfter(page, document.getPage(pageIndex))
+    }
+
+    /** A picture from the phone, the right way up and not larger than a page needs. */
+    suspend fun loadPicture(uri: Uri): Bitmap = withContext(Dispatchers.IO) {
+        try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val scale = 1600f / max(info.size.width, info.size.height)
+                if (scale < 1) decoder.setTargetSize(max(1, (info.size.width * scale).toInt()), max(1, (info.size.height * scale).toInt()))
+            }
+        } catch (e: IOException) {
+            throw IOException("This picture could not be read.")
         }
     }
 

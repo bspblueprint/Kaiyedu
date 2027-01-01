@@ -19,10 +19,13 @@ object OfficeWeb {
             displayZoomControls = false
             textZoom = 100
         }
-        webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-        }
     }
 
-    fun load(view: WebView, page: OfficePage) = view.loadDataWithBaseURL(null, page.html, "text/html", "utf-8", null)
+    fun load(view: WebView, page: OfficePage, onLoaded: () -> Unit = {}) {
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+            override fun onPageFinished(view: WebView, url: String?) = onLoaded()
+        }
+        view.loadDataWithBaseURL(null, page.html, "text/html", "utf-8", null)
+    }
 }

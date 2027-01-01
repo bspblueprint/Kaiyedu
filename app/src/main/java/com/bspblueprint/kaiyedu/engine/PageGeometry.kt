@@ -30,4 +30,22 @@ object PageGeometry {
             else -> floatArrayOf(w, 0f, 0f, h, box.x + left, box.y + bottom)
         }
     }
+
+    /** A point of the page's own coordinates as x from the left and y from the top of the displayed page. */
+    fun shown(box: PageBox, u: Float, v: Float): Pair<Float, Float> {
+        val a = u - box.x; val b = v - box.y
+        return when (box.normalized) {
+            90 -> b to a
+            180 -> box.width - a to b
+            270 -> box.height - b to box.width - a
+            else -> a to box.height - b
+        }
+    }
+
+    /** The matrix that turns "points from the displayed page's bottom left" into the page's own coordinates. */
+    fun shownToPage(box: PageBox): FloatArray {
+        val w = box.shownWidth; val h = box.shownHeight
+        val m = stampMatrix(box, 0.5f, 0.5f, w, h)
+        return floatArrayOf(m[0] / w, m[1] / w, m[2] / h, m[3] / h, m[4], m[5])
+    }
 }

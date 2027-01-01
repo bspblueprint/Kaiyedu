@@ -1,10 +1,18 @@
 package com.bspblueprint.kaiyedu.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -19,10 +27,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,6 +49,14 @@ import com.bspblueprint.kaiyedu.engine.OfficeWeb
 import com.bspblueprint.kaiyedu.engine.PdfPages
 import com.bspblueprint.kaiyedu.engine.SpeechText
 import com.bspblueprint.kaiyedu.engine.Stamp
+import com.bspblueprint.kaiyedu.engine.TextBlock
+import com.bspblueprint.kaiyedu.engine.TextChange
+import com.bspblueprint.kaiyedu.ui.components.EditTextDialog
+import com.bspblueprint.kaiyedu.ui.components.EditTool
+import com.bspblueprint.kaiyedu.ui.components.FormatDialog
+import com.bspblueprint.kaiyedu.ui.components.PageAction
+import com.bspblueprint.kaiyedu.ui.components.PageTools
+import com.bspblueprint.kaiyedu.ui.components.PdfEditBar
 import com.bspblueprint.kaiyedu.ui.components.SignaturePadDialog
 import com.bspblueprint.kaiyedu.ui.theme.CobaltBlue
 import com.bspblueprint.kaiyedu.ui.theme.ObsidianBg
@@ -58,6 +79,14 @@ fun DocumentWorkspaceScreen(
     onMessage: (String?) -> Unit,
     canUndo: Boolean,
     onUndo: () -> Unit,
+    canRedo: Boolean,
+    onRedo: () -> Unit,
+    loadBlocks: suspend (page: Int) -> List<TextBlock>,
+    onChangeText: (page: Int, block: TextBlock, change: TextChange) -> Unit,
+    onDeleteText: (page: Int, block: TextBlock) -> Unit,
+    onPage: (page: Int, action: PageAction) -> Unit,
+    loadPicture: suspend (Uri) -> Bitmap,
+    startInPdfEdit: Boolean = false,
     startInEditMode: Boolean = false,
     openSignatureOnStart: Boolean = false,
     openTranslateOnStart: Boolean = false,
@@ -77,6 +106,13 @@ fun DocumentWorkspaceScreen(
     var placing by remember { mutableStateOf<Stamp?>(null) } // waiting for a tap on the page
     var showAddText by remember { mutableStateOf(false) }
     var savedText by remember(initialContent) { mutableStateOf(initialContent) }
+    var pdfEdit by remember { mutableStateOf(startInPdfEdit && pages != null) }
+    var selected by remember { mutableStateOf<Pair<Int, TextBlock>?>(null) }
+    var moving by remember { mutableStateOf<Pair<Int, TextBlock>?>(null) }
+    var showEditText by remember { mutableStateOf(false) }
+    var showFormat by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    val context = LocalContext.current
     var askLeave by remember { mutableStateOf(false) }
     var textLanguage by remember { mutableStateOf<String?>(null) }
     val onOffice = office.isNotEmpty() && showVisualPdfPages && !isEditing
@@ -93,7 +129,22 @@ fun DocumentWorkspaceScreen(
     val voiceProblem by ttsManager.problem.collectAsState()
     val scope = rememberCoroutineScope()
 
-    fun leave() { if (placing != null) placing = null else if (documentText != savedText) askLeave = true else onBack() }
+    val pickPicture = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                placing = Stamp.Picture(loadPicture(uri))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onMessage("This picture could not be read.")
+            }
+        }
+    }
+
+    fun copyText(text: String) =
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("text", text))
+
+    fun leave() { if (placing != null) placing = null else if (moving != null) moving = null else if (selected != null) selected = null else if (pdfEdit) pdfEdit = false else if (documentText != savedText) askLeave = true else onBack() }
     BackHandler { leave() }
 
     LaunchedEffect(voiceProblem) {
@@ -129,6 +180,13 @@ fun DocumentWorkspaceScreen(
                     }
                 },
                 actions = {
+                    if (pdfEdit) {
+                        IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.Rounded.Undo, contentDescription = "Undo", tint = if (canUndo) Color.White else Color(0xFF4B5563)) }
+                        IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.Rounded.Redo, contentDescription = "Redo", tint = if (canRedo) Color.White else Color(0xFF4B5563)) }
+                        IconButton(onClick = { zoom = if (zoom >= 3f) 1f else zoom + 1f }) { Icon(if (zoom >= 3f) Icons.Rounded.ZoomOut else Icons.Rounded.ZoomIn, contentDescription = "Zoom", tint = Color.White) }
+                        IconButton(onClick = { pdfEdit = false; selected = null; placing = null; moving = null; zoom = 1f }) { Icon(Icons.Rounded.Check, contentDescription = "Done", tint = Color(0xFF34D399)) }
+                        return@TopAppBar
+                    }
                     // Feature 1: Listen To Documents Anywhere
                     IconButton(onClick = {
                         if (isSpeaking) ttsManager.stop()
@@ -189,6 +247,28 @@ fun DocumentWorkspaceScreen(
                     }
                 }
 
+                if (pdfEdit) {
+                    val now = selected
+                    PdfEditBar(
+                        title = if (now != null) "\u201C${now.second.text.substringBefore('\n')}\u201D" else "Tap a text box to change it",
+                        tools = if (now != null) listOf(
+                            EditTool("Edit text", Icons.Rounded.Edit) { showEditText = true },
+                            EditTool("Copy", Icons.Rounded.ContentCopy) { copyText(now.second.text); selected = null },
+                            EditTool("Cut", Icons.Rounded.ContentCut) { copyText(now.second.text); selected = null; onDeleteText(now.first, now.second) },
+                            EditTool("Bigger", Icons.Rounded.TextIncrease) { onChangeText(now.first, now.second, TextChange(scale = (now.second.sizePt + 1) / now.second.sizePt)) },
+                            EditTool("Smaller", Icons.Rounded.TextDecrease) { if (now.second.sizePt > 4) onChangeText(now.first, now.second, TextChange(scale = (now.second.sizePt - 1) / now.second.sizePt)) },
+                            EditTool("Format", Icons.Rounded.FormatColorText) { showFormat = true },
+                            EditTool("Move", Icons.Rounded.OpenWith) { moving = now; placing = null },
+                            EditTool("Delete", Icons.Rounded.DeleteOutline) { selected = null; onDeleteText(now.first, now.second) }
+                        ) else listOf(
+                            EditTool("Insert text", Icons.Rounded.TextFields) { showAddText = true },
+                            EditTool("Insert picture", Icons.Rounded.AddPhotoAlternate) { pickPicture.launch("image/*") },
+                            EditTool("Sign", Icons.Rounded.Draw) { showSignaturePad = true }
+                        )
+                    )
+                    return@Column
+                }
+
                 // Bottom Action Bar: Unlimited Edit, Sign PDF, Edit & Convert in 1 Step
                 Row(
                     modifier = Modifier
@@ -197,7 +277,7 @@ fun DocumentWorkspaceScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { if (onPages) showAddText = true else { isEditing = !isEditing; showVisualPdfPages = false } },
+                        onClick = { if (onPages) pdfEdit = true else { isEditing = !isEditing; showVisualPdfPages = false } },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
@@ -206,7 +286,7 @@ fun DocumentWorkspaceScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text(if (onPages) "Add text" else if (isEditing) "Preview" else "Edit text", fontSize = 12.sp)
+                        Text(if (onPages) "Edit PDF" else if (isEditing) "Preview" else "Edit text", fontSize = 12.sp)
                     }
 
                     OutlinedButton(
@@ -254,7 +334,7 @@ fun DocumentWorkspaceScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(msg, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (canUndo) TextButton(onClick = onUndo) { Text("Undo", color = Color.White, fontSize = 12.sp) }
+                        if (canUndo && !pdfEdit) TextButton(onClick = onUndo) { Text("Undo", color = Color.White, fontSize = 12.sp) }
                         TextButton(onClick = { onMessage(null) }) {
                             Text("OK", color = Color.White, fontSize = 12.sp)
                         }
@@ -262,10 +342,10 @@ fun DocumentWorkspaceScreen(
                 }
             }
 
-            if (placing != null) {
+            if (placing != null || moving != null) {
                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tap the spot on the page", color = Color(0xFF34D399), fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { placing = null }) { Text("Cancel") }
+                    TextButton(onClick = { placing = null; moving = null }) { Text("Cancel") }
                 }
             }
 
@@ -282,7 +362,7 @@ fun DocumentWorkspaceScreen(
                 }
             }
 
-            if (pages != null && !isEditing) {
+            if (pages != null && !isEditing && !pdfEdit) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -327,15 +407,33 @@ fun DocumentWorkspaceScreen(
                     onOffice -> key(sheet) { OfficeView(office[sheet.coerceIn(office.indices)]) }
 
                     pages != null && showVisualPdfPages -> {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val wide = maxWidth * zoom
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxHeight().horizontalScroll(rememberScrollState()).width(wide)
                         ) {
                             items(pages.count) { index ->
-                                PdfPageView(pages, index) { fx, fy ->
-                                    placing?.let { stamp -> placing = null; onStamp(index, fx, fy, stamp) }
-                                }
+                                if (pdfEdit) PageTools(index, pages.count) { selected = null; onPage(index, it) }
+                                PdfPageView(
+                                    pages, index, zoom, pdfEdit, selected?.takeIf { it.first == index }?.second, loadBlocks,
+                                    onFound = { block -> if (selected?.first == index) selected = block?.let { index to it } },
+                                    onTap = { fx, fy, block ->
+                                        val stamp = placing
+                                        val move = moving
+                                        when {
+                                            stamp != null -> { placing = null; onStamp(index, fx, fy, stamp) }
+                                            move != null -> {
+                                                moving = null
+                                                if (move.first != index) onMessage("Text can only be moved on its own page.")
+                                                else onChangeText(index, move.second, TextChange(dx = fx - move.second.x - move.second.width / 2, dy = fy - move.second.y - move.second.height / 2))
+                                            }
+                                            pdfEdit -> selected = block?.let { index to it }
+                                        }
+                                    }
+                                )
                             }
+                        }
                         }
                     }
 
@@ -377,6 +475,18 @@ fun DocumentWorkspaceScreen(
                 }
             }
         )
+    }
+
+    val chosen = selected
+    if (showEditText && chosen != null) {
+        EditTextDialog(chosen.second.text, onDismiss = { showEditText = false }) { words ->
+            showEditText = false
+            selected = null
+            onChangeText(chosen.first, chosen.second, TextChange(text = words))
+        }
+    }
+    if (showFormat && chosen != null) {
+        FormatDialog(onDismiss = { showFormat = false }) { change -> showFormat = false; onChangeText(chosen.first, chosen.second, change) }
     }
 
     if (showAddText) {
@@ -509,17 +619,36 @@ private fun OfficeView(page: OfficePage) {
     )
 }
 
-/** One page, drawn when it scrolls into view. [onTap] gets the spot as fractions of the page. */
+/**
+ * One page, drawn when it scrolls into view. While editing, a dashed box shows each block of text.
+ * [onTap] gets the spot as fractions of the page, and the block there.
+ */
 @Composable
-private fun PdfPageView(pages: PdfPages, index: Int, onTap: (Float, Float) -> Unit) {
-    val picture by produceState<Bitmap?>(null, pages, index) {
+private fun PdfPageView(
+    pages: PdfPages, index: Int, zoom: Float, editing: Boolean, selected: TextBlock?,
+    loadBlocks: suspend (Int) -> List<TextBlock>, onFound: (TextBlock?) -> Unit, onTap: (Float, Float, TextBlock?) -> Unit
+) {
+    val picture by produceState<Bitmap?>(null, pages, index, zoom) {
         value = try {
-            pages.render(index)
+            pages.render(index, if (zoom > 1f) 2000 else 1080) ?: value
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            null
+            value
         }
+    }
+    val chosen by rememberUpdatedState(selected)
+    val found by rememberUpdatedState(onFound)
+    val blocks by produceState(emptyList<TextBlock>(), pages, index, editing) {
+        value = if (!editing) emptyList() else try {
+            loadBlocks(index)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        // after a change the same words are still selected, in their new place
+        chosen?.let { old -> found(value.filter { it.text == old.text }.minByOrNull { Math.abs(it.x - old.x) + Math.abs(it.y - old.y) }) }
     }
     val tap by rememberUpdatedState(onTap)
     val shown = picture
@@ -527,18 +656,38 @@ private fun PdfPageView(pages: PdfPages, index: Int, onTap: (Float, Float) -> Un
         Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(Color.White), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = CobaltBlue)
         }
-    } else {
+        return
+    }
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(shown.width.toFloat() / shown.height).pointerInput(pages) {
+            detectTapGestures { spot ->
+                val x = spot.x / size.width
+                val y = spot.y / size.height
+                // the smallest box near the finger, as boxes can overlap
+                val near = blocks.filter { x > it.x - 0.015f && x < it.x + it.width + 0.015f && y > it.y - 0.01f && y < it.y + it.height + 0.01f }
+                tap(x, y, near.minByOrNull { it.width * it.height })
+            }
+        }
+    ) {
         Image(
             bitmap = remember(shown) { shown.asImageBitmap() },
             contentDescription = "Page ${index + 1}",
             contentScale = ContentScale.FillWidth,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(shown.width.toFloat() / shown.height)
-                .pointerInput(pages) {
-                    detectTapGestures { spot -> tap(spot.x / size.width, spot.y / size.height) }
-                }
+            modifier = Modifier.fillMaxWidth()
         )
+        if (editing) Canvas(Modifier.fillMaxSize()) {
+            val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+            for (b in blocks) {
+                val on = b == selected
+                val pad = 4f
+                drawRect(
+                    color = CobaltBlue,
+                    topLeft = Offset(b.x * size.width - pad, b.y * size.height - pad),
+                    size = Size(b.width * size.width + 2 * pad, b.height * size.height + 2 * pad),
+                    style = if (on) Stroke(width = 5f) else Stroke(width = 2f, pathEffect = dash)
+                )
+            }
+        }
     }
 }
 

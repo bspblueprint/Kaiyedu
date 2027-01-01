@@ -11,6 +11,7 @@ import com.bspblueprint.kaiyedu.engine.OfficeParserEngine
 import com.bspblueprint.kaiyedu.engine.PdfPages
 import com.bspblueprint.kaiyedu.engine.PdfProcessorEngine
 import com.bspblueprint.kaiyedu.engine.Stamp
+import com.bspblueprint.kaiyedu.engine.TextChange
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -88,5 +89,39 @@ class OnPhoneTest {
         val both = file("both.pdf")
         engine.officeToPdf(look + look, both)
         assertEquals(4, PdfPages.open(both).count)
+    }
+
+    @Test fun textInAPdfCanBeChanged() = runBlocking {
+        val original = file("t.pdf")
+        engine.createPdfFromText("Total charges 713.00\n\n\n\nOther line", original)
+        val block = engine.textBlocks(original, 0).first { "713.00" in it.text }
+        val changed = file("t2.pdf")
+        engine.changeText(original, changed, 0, block.id, TextChange(text = block.text.replace("713.00", "₹842.50 மொத்தம்")))
+        val text = engine.extractText(changed)
+        assertTrue(text, "842.50" in text && "713" !in text && "Other line" in text)
+        // and again, now that it is written with the phone's font
+        val again = engine.textBlocks(changed, 0).first { "842.50" in it.text }
+        val red = file("t3.pdf")
+        engine.changeText(changed, red, 0, again.id, TextChange(scale = 2f, color = 0xFF0000, bold = true))
+        assertTrue(engine.textBlocks(red, 0).any { "842.50" in it.text && it.height > again.height * 1.5f })
+        val gone = file("t4.pdf")
+        engine.deleteText(original, gone, 0, block.id)
+        assertTrue("Total" !in engine.extractText(gone))
+    }
+
+    @Test fun pagesCanBeMovedTurnedAndDeleted() = runBlocking {
+        val three = file("3.pdf")
+        engine.createPdfFromText((1..120).joinToString("\n") { "line $it" }, three)
+        val count = PdfPages.open(three).count
+        val moved = file("m.pdf")
+        engine.movePage(three, moved, 1, up = true)
+        assertTrue(engine.textBlocks(moved, 1).any { "line 1\n" in it.text })
+        val less = file("d.pdf")
+        engine.deletePage(moved, less, 0)
+        assertEquals(count - 1, PdfPages.open(less).count)
+        val turned = file("r.pdf")
+        engine.turnPage(less, turned, 0)
+        val page = PdfPages.open(turned).render(0)!!
+        assertTrue(page.width > page.height)
     }
 }

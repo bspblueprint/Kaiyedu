@@ -88,7 +88,10 @@ class MainActivity : ComponentActivity() {
                 var startWithCompress by remember { mutableStateOf(false) }
                 var message by remember { mutableStateOf<String?>(null) }
                 var busy by remember { mutableStateOf<String?>(null) }
-                var undoCopy by remember { mutableStateOf<File?>(null) }
+                var startInPdfEdit by remember { mutableStateOf(false) }
+                // earlier and later versions of the PDF being edited, newest last
+                var undoCopies by remember { mutableStateOf<List<File>>(emptyList()) }
+                var redoCopies by remember { mutableStateOf<List<File>>(emptyList()) }
 
                 val scope = rememberCoroutineScope()
 
@@ -117,6 +120,52 @@ class MainActivity : ComponentActivity() {
                     activePages = pages
                 }
 
+                fun forgetHistory() {
+                    (undoCopies + redoCopies).forEach { it.delete() }
+                    undoCopies = emptyList()
+                    redoCopies = emptyList()
+                }
+
+                fun historyFile() = File.createTempFile("history", ".pdf", cacheDir)
+
+                /** Runs one change on the open PDF. The file the person opened is never changed: the first edit makes a copy. */
+                fun editPdf(change: suspend (from: File, to: File) -> Unit) {
+                    val source = activeDoc?.file ?: return
+                    work("Saving…") {
+                        val first = !source.nameWithoutExtension.contains("_edited")
+                        val target = if (first) repository.newFile("${source.nameWithoutExtension}_edited.pdf") else source
+                        val before = historyFile()
+                        try {
+                            withContext(Dispatchers.IO) { source.copyTo(before, overwrite = true) }
+                            change(before, target)
+                        } catch (e: Exception) {
+                            before.delete()
+                            throw e
+                        }
+                        showPages(PdfPages.open(target))
+                        activeDoc = repository.itemFor(target)
+                        undoCopies.dropLast(19).forEach { it.delete() }
+                        undoCopies = undoCopies.takeLast(19) + before
+                        redoCopies.forEach { it.delete() }
+                        redoCopies = emptyList()
+                        repository.refreshDocuments()
+                        if (first) message = "Your changes are saved in ${target.name}. The first file stays as it was."
+                    }
+                }
+
+                fun step(back: Boolean) {
+                    val target = activeDoc?.file ?: return
+                    val copy = (if (back) undoCopies else redoCopies).lastOrNull() ?: return
+                    work(if (back) "Undoing…" else "Redoing…") {
+                        val now = historyFile()
+                        withContext(Dispatchers.IO) { target.copyTo(now, overwrite = true); copy.copyTo(target, overwrite = true); copy.delete() }
+                        if (back) { undoCopies = undoCopies.dropLast(1); redoCopies = redoCopies + now }
+                        else { redoCopies = redoCopies.dropLast(1); undoCopies = undoCopies + now }
+                        showPages(PdfPages.open(target))
+                        repository.refreshDocuments()
+                    }
+                }
+
                 suspend fun openItem(item: DocumentItem, action: String? = null) {
                     val isPdf = item.type == DocType.PDF
                     val text = if (isPdf) pdfEngine.extractText(item.file) else officeEngine.readOfficeDocument(item.file)
@@ -139,8 +188,9 @@ class MainActivity : ComponentActivity() {
                     activeTitle = item.name
                     activeText = text
                     activeIsPdf = isPdf
-                    undoCopy = null
+                    forgetHistory()
                     startInEdit = action == "edit_convert" || (action == "edit_pdf" && !isPdf)
+                    startInPdfEdit = action == "edit_pdf" && isPdf
                     startWithSign = action == "sign_pdf"
                     startWithTranslate = action == "translate_doc"
                     startWithTts = action == "listen_doc"
@@ -239,9 +289,10 @@ class MainActivity : ComponentActivity() {
                             activeTitle = "New document"
                             activeText = ""
                             activeIsPdf = false
-                            undoCopy = null
+                            forgetHistory()
                             message = null
                             startInEdit = true
+                            startInPdfEdit = false
                             startWithSign = false
                             startWithTranslate = false
                             startWithTts = false
@@ -276,17 +327,25 @@ class MainActivity : ComponentActivity() {
                         },
                         message = message,
                         onMessage = { message = it },
-                        canUndo = undoCopy != null,
-                        onUndo = {
-                            val copy = undoCopy
-                            val target = activeDoc?.file
-                            if (copy != null && target != null) work("Undoing…") {
-                                withContext(Dispatchers.IO) { copy.copyTo(target, overwrite = true) }
-                                undoCopy = null
-                                showPages(PdfPages.open(target))
-                                repository.refreshDocuments()
+                        canUndo = undoCopies.isNotEmpty(),
+                        onUndo = { step(back = true) },
+                        canRedo = redoCopies.isNotEmpty(),
+                        onRedo = { step(back = false) },
+                        loadBlocks = { page -> activeDoc?.file?.let { pdfEngine.textBlocks(it, page) }.orEmpty() },
+                        onChangeText = { page, block, change -> editPdf { from, to -> pdfEngine.changeText(from, to, page, block.id, change) } },
+                        onDeleteText = { page, block -> editPdf { from, to -> pdfEngine.deleteText(from, to, page, block.id) } },
+                        onPage = { page, action ->
+                            editPdf { from, to ->
+                                when (action) {
+                                    PageAction.ROTATE -> pdfEngine.turnPage(from, to, page)
+                                    PageAction.DELETE -> pdfEngine.deletePage(from, to, page)
+                                    PageAction.UP -> pdfEngine.movePage(from, to, page, up = true)
+                                    PageAction.DOWN -> pdfEngine.movePage(from, to, page, up = false)
+                                }
                             }
                         },
+                        loadPicture = { pdfEngine.loadPicture(it) },
+                        startInPdfEdit = startInPdfEdit,
                         startInEditMode = startInEdit,
                         openSignatureOnStart = startWithSign,
                         openTranslateOnStart = startWithTranslate,
@@ -304,27 +363,11 @@ class MainActivity : ComponentActivity() {
                                 message = "Saved as ${outFile.name}. It is in Files."
                             }
                         },
-                        onStamp = { page, fx, fy, what ->
-                            val source = activeDoc?.file
-                            if (source != null) work("Saving…") {
-                                // The file the person opened is never changed: the first stamp makes a copy
-                                val edited = source.nameWithoutExtension.contains("_edited")
-                                val target = if (edited) source else repository.newFile("${source.nameWithoutExtension}_edited.pdf")
-                                val before = File(cacheDir, "undo.pdf")
-                                withContext(Dispatchers.IO) { source.copyTo(before, overwrite = true) }
-                                pdfEngine.stampPdf(before, target, page, fx, fy, what)
-                                showPages(PdfPages.open(target))
-                                activeDoc = repository.itemFor(target)
-                                undoCopy = before
-                                repository.refreshDocuments()
-                                message = "Saved in ${target.name}."
-                            }
-                        },
+                        onStamp = { page, fx, fy, what -> editPdf { from, to -> pdfEngine.stampPdf(from, to, page, fx, fy, what) } },
                         onCompressPdf = { level ->
                             val source = activeDoc?.file
                             if (source != null) work("Compressing…") {
                                 val outFile = repository.newFile("${source.nameWithoutExtension}_small.pdf")
-                                undoCopy = null
                                 message = if (pdfEngine.compressPdf(source, outFile, level)) {
                                     repository.refreshDocuments()
                                     "${repository.itemFor(source).formattedSize} is now ${repository.itemFor(outFile).formattedSize}: ${outFile.name}"
@@ -336,7 +379,7 @@ class MainActivity : ComponentActivity() {
                         onBack = {
                             activeTitle = null
                             activeDoc = null
-                            undoCopy = null
+                            forgetHistory()
                             message = null
                             showPages(null)
                             activeOffice = emptyList()

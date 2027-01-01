@@ -4,9 +4,11 @@ import android.content.Context
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.view.View
 import android.webkit.WebView
 import com.bspblueprint.kaiyedu.engine.OfficePage
 import com.bspblueprint.kaiyedu.engine.OfficeWeb
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -25,10 +27,15 @@ object PagePrinter {
     suspend fun save(context: Context, page: OfficePage, target: File) = withContext(Dispatchers.Main) {
         val view = OfficeWeb.create(context)
         try {
-            OfficeWeb.load(view, page)
+            // it is never on screen, so it has to be given a size before it lays anything out
+            val width = (page.width * 96 / 72).toInt().coerceIn(300, 4000)
+            view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, width, 1200)
+            val loaded = CompletableDeferred<Unit>()
+            OfficeWeb.load(view, page) { loaded.complete(Unit) }
             withTimeout(60_000) {
-                while (view.progress < 100 || view.contentHeight == 0) delay(50)
-                delay(200)
+                loaded.await()
+                delay(300)
                 print(view, page, target)
             }
         } finally {
