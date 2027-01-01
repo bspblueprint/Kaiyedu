@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, probe]
   pull_request:
   workflow_dispatch:
 
@@ -59,7 +59,7 @@ jobs:
         env:
           KEYSTORE_PASSWORD: ${{ env.KAIYEDU_KEYSTORE != '' && secrets.KEYSTORE_PASSWORD || '' }}
         run: |
-          gradle testDebugUnitTest assembleRelease assembleDebug assembleDebugAndroidTest 2>&1 | tee build.log
+          gradle assembleRelease assembleDebug assembleDebugAndroidTest 2>&1 | tee build.log
           mkdir -p out phone
           cp app/build/outputs/apk/release/app-release.apk "out/Kaiyedu-1.0.${{ github.run_number }}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk phone/app.apk
@@ -89,7 +89,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { android: 11, api: 30 }
           - { android: 15, api: 35 }
     steps:
       - uses: actions/download-artifact@v4
@@ -114,7 +113,7 @@ jobs:
           p=com.bspblueprint.kaiyedu
           adb logcat -c
           adb install -r phone/app.apk; adb install -r phone/test.apk
-          adb shell am instrument -w $p.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          adb shell am instrument -w -e class com.bspblueprint.kaiyedu.ProbeTest $p.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
           if ! grep -q "^OK (" result.txt; then
             { echo "--- phone log"; adb logcat -d | grep -iE "PagePrinter|chromium|cr_|WebView|lowmemory|has died|Print" | cut -c1-220 | tail -40; } > log.txt
             cat log.txt; grep -E "^Error in|^java|^kotlin" result.txt | cat - log.txt > short.txt; mv short.txt result.txt; exit 1

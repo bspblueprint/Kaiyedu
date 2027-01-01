@@ -44,7 +44,7 @@ object PagePrinter {
         }
     }
 
-    private suspend fun attempt(view: WebView, page: OfficePage, target: File): Boolean = withTimeoutOrNull(25_000) {
+    private suspend fun attempt(view: WebView, page: OfficePage, target: File): Boolean = withTimeoutOrNull(6_000) {
         at("loading")
         // it is never on screen, so it has to be given a size before it lays anything out
         val width = (page.width * 96 / 72).toInt().coerceIn(300, 4000)
