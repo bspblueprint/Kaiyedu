@@ -11,7 +11,7 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class ProbeTest {
-    @Test fun probe() = runBlocking {
+    @Test fun probe() = runBlocking<Unit> {
         val c = InstrumentationRegistry.getInstrumentation().targetContext
         val long = (1..150).joinToString("") { "<p>line $it</p>" }
         val adjust = "<style>*{-webkit-print-color-adjust:exact}</style>"
