@@ -13,22 +13,27 @@ import java.io.File
 class ProbeTest {
     @Test fun probe() = runBlocking<Unit> {
         val c = InstrumentationRegistry.getInstrumentation().targetContext
-        val long = (1..150).joinToString("") { "<p>line $it</p>" }
-        val adjust = "<style>*{-webkit-print-color-adjust:exact}</style>"
-        val cases = listOf(
-            "one" to "<p>hi</p>", "one again" to "<p>hi</p>", "long" to long, "long again" to long,
-            "brk0" to "<p>a</p><div style='height:0;break-after:page'></div><p>b</p>",
-            "brk10" to "<p>a</p><div style='height:10pt;break-after:page'></div><p>b</p>",
-            "brkbefore" to "<p>a</p><p style='break-before:page'>b</p>",
-            "adjust long" to adjust + long, "one last" to "<p>hi</p>"
-        )
         val out = StringBuilder()
-        for ((name, html) in cases) for (margin in listOf(72f, 28f)) {
+        suspend fun go(name: String, css: String, m: List<Float>, w: Float = 595f, h: Float = 842f) {
             val t = System.currentTimeMillis()
             val f = File(c.cacheDir, "probe.pdf")
-            val r = runCatching { PagePrinter.save(c, listOf(OfficePage(name, "<html><body>$html</body></html>", 595f, 842f, listOf(margin, margin, margin, margin))), listOf(f)) }
-            out.append("$name/$margin ${if (r.isSuccess) "ok" else r.exceptionOrNull()?.message} ${f.length()} ${System.currentTimeMillis() - t}ms; ")
+            val html = "<html><head><style>$css body{margin:0}</style></head><body><div style='background:#f00;height:40pt'>x</div>" + (1..90).joinToString("") { "<p>line $it</p>" } + "</body></html>"
+            val r = runCatching { PagePrinter.save(c, listOf(OfficePage(name, html, w, h, m)), listOf(f)) }
+            val place = if (r.isSuccess) { val p = com.bspblueprint.kaiyedu.engine.PdfPages.open(f); val b = p.render(0, 1000)!!
+                fun red(x: Int, y: Int) = b.getPixel(x, y).let { android.graphics.Color.red(it) > 200 && android.graphics.Color.green(it) < 60 }
+                val y = (0 until b.height).firstOrNull { red(500, it) } ?: -1
+                val x = if (y < 0) -1 else (0 until 1000).first { red(it, y + 3) }; val x2 = if (y < 0) -1 else (999 downTo 0).first { red(it, y + 3) }
+                "n${p.count} x$x-$x2 y$y/${b.height}" } else "HANG"
+            out.append("$name $place ${System.currentTimeMillis() - t}ms; ")
         }
+        fun all(v: Float) = listOf(v, v, v, v)
+        for (v in listOf(0f, 28f, 36f, 54f, 71f, 72f, 73f, 90f)) go("m$v", "", all(v))
+        go("m72 letter", "", all(72f), 612f, 792f)
+        go("css72", "@page{margin:72pt}", all(0f))
+        go("css mixed", "@page{margin:72pt 54pt 90pt 36pt}", all(0f))
+        go("css72 letter", "@page{margin:72pt}", all(0f), 612f, 792f)
+        go("css size", "@page{size:595pt 842pt;margin:72pt}", all(0f))
+        go("wide", "", all(28f), 1655f, 1170f)
         throw AssertionError(out.toString())
     }
 }
