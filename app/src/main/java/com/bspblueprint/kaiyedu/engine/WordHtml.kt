@@ -295,10 +295,12 @@ object WordHtml {
             val start = content.length
             inline(content, e, run)
             if (p["pbb"] == "1" && out.isNotEmpty()) out.append("<div class=\"brk\"></div>")
-            // a break in the middle of a paragraph ends the page after it
+            // a break before the words starts a new page for them; any other ends the page after this paragraph
             val breaks = BREAK in content
+            val early = breaks && content.substring(start).substringBefore(BREAK).replace(Regex("<[^>]*>"), "").isBlank()
             val html = content.toString().replace(BREAK, "")
             val tab = p["tab"]
+            if (early) out.append("<div class=\"brk\"></div>")
             when {
                 html.length == start && breaks && mark == null -> {}
                 tab != null && mark == null && html.count { it == '\t' } == 1 && "<br>" !in html && "<img" !in html -> {
@@ -311,7 +313,7 @@ object WordHtml {
                 }
                 else -> out.append("<p style=\"$css\">${html.ifEmpty { "&#8203;" }}</p>")
             }
-            if (breaks) out.append("<div class=\"brk\"></div>")
+            if (breaks && !early) out.append("<div class=\"brk\"></div>")
         }
 
         fun inline(out: StringBuilder, parent: Element, paraRun: Map<String, String>) {

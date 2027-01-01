@@ -85,4 +85,13 @@ class EngineTest {
         assertEquals(1, Regex("</style").findAll(page.html).count())
         assertTrue("0;}x" !in page.html)
     }
+
+    @Test fun pageBreaksStayWhereTheyAre() {
+        fun order(body: String) = WordHtml.convert(office("docx", "word/document.xml" to """<w:document xmlns:w="w"><w:body>$body</w:body></w:document>""")).html
+            .substringAfter("<body>").let { Regex("class=\"brk\"|One|Two").findAll(it).joinToString(" ") { m -> m.value.take(5) } }
+        val page = """<w:br w:type="page"/>"""
+        assertEquals("One class Two", order("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r>$page<w:t>Two</w:t></w:r></w:p>"))
+        assertEquals("One class Two", order("<w:p><w:r><w:t>One</w:t>$page</w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"))
+        assertEquals("One class Two", order("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r>$page</w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"))
+    }
 }
