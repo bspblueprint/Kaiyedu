@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.view.View
 import android.webkit.WebView
 import com.bspblueprint.kaiyedu.engine.OfficePage
@@ -24,6 +25,9 @@ import kotlin.coroutines.resumeWithException
  * It lives in this package because the two callbacks it needs can only be made from here.
  */
 object PagePrinter {
+    private var stage = ""
+    private fun at(what: String) { stage = what; Log.i("PagePrinter", what) }
+
     suspend fun save(context: Context, pages: List<OfficePage>, targets: List<File>) = withContext(Dispatchers.Main) {
         var view = OfficeWeb.create(context)
         try {
@@ -32,7 +36,7 @@ object PagePrinter {
                     // now and then a web view stops answering; a new one works
                     view.destroy()
                     view = OfficeWeb.create(context)
-                    if (!attempt(view, page, target)) throw IOException("The PDF could not be made: the phone did not answer.")
+                    if (!attempt(view, page, target)) throw IOException("The PDF could not be made: the phone did not answer ($stage).")
                 }
             }
         } finally {
@@ -41,6 +45,7 @@ object PagePrinter {
     }
 
     private suspend fun attempt(view: WebView, page: OfficePage, target: File): Boolean = withTimeoutOrNull(25_000) {
+        at("loading")
         // it is never on screen, so it has to be given a size before it lays anything out
         val width = (page.width * 96 / 72).toInt().coerceIn(300, 4000)
         view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY))
@@ -48,6 +53,7 @@ object PagePrinter {
         val loaded = CompletableDeferred<Unit>()
         OfficeWeb.load(view, page) { loaded.complete(Unit) }
         loaded.await()
+        at("loaded")
         delay(300)
         print(view, page, target)
         true
@@ -66,12 +72,15 @@ object PagePrinter {
         val stop = CancellationSignal()
         wait.invokeOnCancellation { stop.cancel() }
         fun fail(why: CharSequence?) { if (wait.isActive) wait.resumeWithException(IOException("The PDF could not be made" + (why?.let { ": $it" } ?: "."))) }
+        at("layout")
         adapter.onStart()
         adapter.onLayout(null, look, stop, object : PrintDocumentAdapter.LayoutResultCallback() {
             override fun onLayoutFinished(info: PrintDocumentInfo?, changed: Boolean) {
+                at("writing")
                 val file = ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
                 adapter.onWrite(arrayOf(PageRange.ALL_PAGES), file, stop, object : PrintDocumentAdapter.WriteResultCallback() {
                     override fun onWriteFinished(pages: Array<out PageRange>?) {
+                        at("written")
                         runCatching { file.close() }
                         adapter.onFinish()
                         if (wait.isActive) wait.resume(Unit)

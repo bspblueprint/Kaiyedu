@@ -112,9 +112,13 @@ jobs:
       - name: Test on the phone
         run: |
           p=com.bspblueprint.kaiyedu
+          adb logcat -c
           adb install -r phone/app.apk; adb install -r phone/test.apk
           adb shell am instrument -w $p.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
-          grep -q "^OK (" result.txt
+          if ! grep -q "^OK (" result.txt; then
+            { echo "--- phone log"; adb logcat -d | grep -iE "PagePrinter|chromium|cr_|WebView|lowmemory|has died|Print" | cut -c1-220 | tail -40; } > log.txt
+            cat log.txt; grep -E "^Error in|^java|^kotlin" result.txt | cat - log.txt > short.txt; mv short.txt result.txt; exit 1
+          fi
           adb logcat -c
           adb shell am start -W -n $p/.MainActivity
           sleep 8
