@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 var activeText by remember { mutableStateOf("") }
                 var activeIsPdf by remember { mutableStateOf(false) }
                 var activePages by remember { mutableStateOf<PdfPages?>(null) }
+                var activeOffice by remember { mutableStateOf<List<OfficePage>>(emptyList()) }
                 var startInEdit by remember { mutableStateOf(false) }
                 var startWithSign by remember { mutableStateOf(false) }
                 var startWithTranslate by remember { mutableStateOf(false) }
@@ -119,7 +120,21 @@ class MainActivity : ComponentActivity() {
                 suspend fun openItem(item: DocumentItem, action: String? = null) {
                     val isPdf = item.type == DocType.PDF
                     val text = if (isPdf) pdfEngine.extractText(item.file) else officeEngine.readOfficeDocument(item.file)
+                    var plain = false
+                    val office = if (isPdf) emptyList() else try {
+                        officeEngine.formatted(item.file)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        plain = true
+                        emptyList()
+                    } catch (e: StackOverflowError) {
+                        plain = true
+                        emptyList()
+                    }
                     showPages(if (isPdf) PdfPages.open(item.file) else null)
+                    activeOffice = office
+                    if (plain) message = "The formatting of this file could not be read, so only its text is shown."
                     activeDoc = item
                     activeTitle = item.name
                     activeText = text
@@ -219,6 +234,7 @@ class MainActivity : ComponentActivity() {
                         "img_to_pdf" -> pickImagesLauncher.launch("image/*")
                         "new_pdf" -> {
                             showPages(null)
+                            activeOffice = emptyList()
                             activeDoc = null
                             activeTitle = "New document"
                             activeText = ""
@@ -247,6 +263,17 @@ class MainActivity : ComponentActivity() {
                         isPdfFile = activeIsPdf,
                         initialContent = activeText,
                         pages = activePages,
+                        office = activeOffice,
+                        onMakePdf = { sign ->
+                            val source = activeDoc?.file
+                            if (source != null) work("Making the PDF…") {
+                                val outFile = repository.newFile("${source.nameWithoutExtension}.pdf")
+                                pdfEngine.officeToPdf(activeOffice, outFile)
+                                repository.refreshDocuments()
+                                if (sign) openItem(repository.itemFor(outFile), "sign_pdf")
+                                message = "Saved as ${outFile.name}. It is in Files."
+                            }
+                        },
                         message = message,
                         onMessage = { message = it },
                         canUndo = undoCopy != null,
@@ -312,6 +339,7 @@ class MainActivity : ComponentActivity() {
                             undoCopy = null
                             message = null
                             showPages(null)
+                            activeOffice = emptyList()
                         }
                     )
                     }

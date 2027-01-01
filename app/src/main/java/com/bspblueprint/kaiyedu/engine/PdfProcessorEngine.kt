@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.print.PagePrinter
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -15,6 +16,8 @@ import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
 import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.cos.COSStream
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.PDResources
@@ -217,6 +220,25 @@ class PdfProcessorEngine(private val context: Context) {
             } finally {
                 pdf.close()
             }
+        }
+    }
+
+    /** Saves a formatted Word document, or all sheets of a workbook, as one PDF. */
+    suspend fun officeToPdf(pages: List<OfficePage>, outputFile: File) {
+        val parts = pages.map { File.createTempFile("page", ".pdf", context.cacheDir) }
+        try {
+            pages.zip(parts).forEach { (page, file) -> PagePrinter.save(context, page, file) }
+            withContext(Dispatchers.IO) {
+                if (parts.size == 1) parts[0].copyTo(outputFile, overwrite = true)
+                else writeSafely(outputFile) { temp ->
+                    val merger = PDFMergerUtility()
+                    parts.forEach { merger.addSource(it) }
+                    merger.destinationFileName = temp.path
+                    merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
+                }
+            }
+        } finally {
+            parts.forEach { it.delete() }
         }
     }
 

@@ -1,0 +1,70 @@
+package android.print
+
+import android.content.Context
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.webkit.WebView
+import com.bspblueprint.kaiyedu.engine.OfficePage
+import com.bspblueprint.kaiyedu.engine.OfficeWeb
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Saves a formatted page as a PDF with Android's own web page printing, without the print screen.
+ * It lives in this package because the two callbacks it needs can only be made from here.
+ */
+object PagePrinter {
+    suspend fun save(context: Context, page: OfficePage, target: File) = withContext(Dispatchers.Main) {
+        val view = OfficeWeb.create(context)
+        try {
+            OfficeWeb.load(view, page)
+            withTimeout(60_000) {
+                while (view.progress < 100 || view.contentHeight == 0) delay(50)
+                delay(200)
+                print(view, page, target)
+            }
+        } finally {
+            view.destroy()
+        }
+    }
+
+    private suspend fun print(view: WebView, page: OfficePage, target: File) = suspendCancellableCoroutine<Unit> { wait ->
+        fun mils(points: Float) = (points / 72 * 1000).toInt()
+        val (top, right, bottom, left) = page.margins
+        val look = PrintAttributes.Builder()
+            .setMediaSize(PrintAttributes.MediaSize("page", "page", mils(page.width), mils(page.height)))
+            .setResolution(PrintAttributes.Resolution("pdf", "pdf", 300, 300))
+            .setMinMargins(PrintAttributes.Margins(mils(left), mils(top), mils(right), mils(bottom)))
+            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+            .build()
+        val adapter = view.createPrintDocumentAdapter("document")
+        val stop = CancellationSignal()
+        wait.invokeOnCancellation { stop.cancel() }
+        fun fail(why: CharSequence?) { if (wait.isActive) wait.resumeWithException(IOException("The PDF could not be made" + (why?.let { ": $it" } ?: "."))) }
+        adapter.onStart()
+        adapter.onLayout(null, look, stop, object : PrintDocumentAdapter.LayoutResultCallback() {
+            override fun onLayoutFinished(info: PrintDocumentInfo?, changed: Boolean) {
+                val file = ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+                adapter.onWrite(arrayOf(PageRange.ALL_PAGES), file, stop, object : PrintDocumentAdapter.WriteResultCallback() {
+                    override fun onWriteFinished(pages: Array<out PageRange>?) {
+                        runCatching { file.close() }
+                        adapter.onFinish()
+                        if (wait.isActive) wait.resume(Unit)
+                    }
+                    override fun onWriteFailed(error: CharSequence?) { runCatching { file.close() }; fail(error) }
+                    override fun onWriteCancelled() { runCatching { file.close() }; fail(null) }
+                })
+            }
+            override fun onLayoutFailed(error: CharSequence?) = fail(error)
+            override fun onLayoutCancelled() = fail(null)
+        }, Bundle())
+    }
+}

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,10 +26,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
 import com.bspblueprint.kaiyedu.domain.model.SupportedLanguage
 import com.bspblueprint.kaiyedu.engine.DocumentTranslator
 import com.bspblueprint.kaiyedu.engine.DocumentTtsManager
+import com.bspblueprint.kaiyedu.engine.OfficePage
+import com.bspblueprint.kaiyedu.engine.OfficeWeb
 import com.bspblueprint.kaiyedu.engine.PdfPages
 import com.bspblueprint.kaiyedu.engine.SpeechText
 import com.bspblueprint.kaiyedu.engine.Stamp
@@ -48,6 +52,8 @@ fun DocumentWorkspaceScreen(
     isPdfFile: Boolean,
     initialContent: String,
     pages: PdfPages?,
+    office: List<OfficePage>,
+    onMakePdf: (sign: Boolean) -> Unit,
     message: String?,
     onMessage: (String?) -> Unit,
     canUndo: Boolean,
@@ -66,12 +72,14 @@ fun DocumentWorkspaceScreen(
 ) {
     var documentText by remember(initialContent) { mutableStateOf(initialContent) }
     var isEditing by remember { mutableStateOf(startInEditMode) }
-    var showVisualPdfPages by remember { mutableStateOf(pages != null && !startInEditMode) }
+    var showVisualPdfPages by remember { mutableStateOf((pages != null || office.isNotEmpty()) && !startInEditMode) }
+    var sheet by remember { mutableIntStateOf(0) }
     var placing by remember { mutableStateOf<Stamp?>(null) } // waiting for a tap on the page
     var showAddText by remember { mutableStateOf(false) }
     var savedText by remember(initialContent) { mutableStateOf(initialContent) }
     var askLeave by remember { mutableStateOf(false) }
     var textLanguage by remember { mutableStateOf<String?>(null) }
+    val onOffice = office.isNotEmpty() && showVisualPdfPages && !isEditing
     val onPages = pages != null && showVisualPdfPages && !isEditing
     var showSignaturePad by remember { mutableStateOf(openSignatureOnStart) }
     var capturedSignature by remember { mutableStateOf<Bitmap?>(null) }
@@ -189,7 +197,7 @@ fun DocumentWorkspaceScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { if (onPages) showAddText = true else isEditing = !isEditing },
+                        onClick = { if (onPages) showAddText = true else { isEditing = !isEditing; showVisualPdfPages = false } },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
@@ -198,11 +206,12 @@ fun DocumentWorkspaceScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text(if (onPages) "Add text" else if (isEditing) "Preview" else "Edit", fontSize = 12.sp)
+                        Text(if (onPages) "Add text" else if (isEditing) "Preview" else "Edit text", fontSize = 12.sp)
                     }
 
                     OutlinedButton(
-                        onClick = { showSignaturePad = true },
+                        // a signature goes on a page, so a formatted Office file becomes a PDF first
+                        onClick = { if (onOffice) onMakePdf(true) else showSignaturePad = true },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -213,15 +222,15 @@ fun DocumentWorkspaceScreen(
                     Button(
                         onClick = {
                             val text = documentText
-                            onSaveAndConvertToPdf(text, capturedSignature) { savedText = text; capturedSignature = null }
+                            if (onOffice) onMakePdf(false) else onSaveAndConvertToPdf(text, capturedSignature) { savedText = text; capturedSignature = null }
                         },
-                        enabled = documentText.isNotBlank() && !isTranslating,
+                        enabled = (onOffice || documentText.isNotBlank()) && !isTranslating,
                         colors = ButtonDefaults.buttonColors(containerColor = CobaltBlue),
                         modifier = Modifier.weight(1.35f)
                     ) {
                         Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (pages != null) "Text to PDF" else "Save as PDF", fontSize = 12.sp)
+                        Text(if (pages != null || (office.isNotEmpty() && !onOffice)) "Text to PDF" else "Save as PDF", fontSize = 12.sp)
                     }
                 }
             }
@@ -257,6 +266,19 @@ fun DocumentWorkspaceScreen(
                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tap the spot on the page", color = Color(0xFF34D399), fontSize = 14.sp, modifier = Modifier.weight(1f))
                     TextButton(onClick = { placing = null }) { Text("Cancel") }
+                }
+            }
+
+            if (office.isNotEmpty() && !isEditing) {
+                LazyRow(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(office.size) { i ->
+                        FilterChip(
+                            selected = showVisualPdfPages && sheet == i,
+                            onClick = { showVisualPdfPages = true; sheet = i },
+                            label = { Text(if (fileName.endsWith(".docx", true)) "Document" else office[i].name) }
+                        )
+                    }
+                    item { FilterChip(selected = !showVisualPdfPages, onClick = { showVisualPdfPages = false }, label = { Text("Text only") }) }
                 }
             }
 
@@ -301,6 +323,8 @@ fun DocumentWorkspaceScreen(
                             label = { Text("Text of the document") }
                         )
                     }
+
+                    onOffice -> key(sheet) { OfficeView(office[sheet.coerceIn(office.indices)]) }
 
                     pages != null && showVisualPdfPages -> {
                         LazyColumn(
@@ -474,6 +498,16 @@ fun DocumentWorkspaceScreen(
     }
 }
 
+
+/** A formatted Word document or Excel sheet. Pinch to zoom, drag to move. */
+@Composable
+private fun OfficeView(page: OfficePage) {
+    AndroidView(
+        factory = { context -> OfficeWeb.create(context).also { OfficeWeb.load(it, page) } },
+        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
+        onRelease = { it.destroy() }
+    )
+}
 
 /** One page, drawn when it scrolls into view. [onTap] gets the spot as fractions of the page. */
 @Composable

@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
+import com.bspblueprint.kaiyedu.engine.OfficeParserEngine
 import com.bspblueprint.kaiyedu.engine.PdfPages
 import com.bspblueprint.kaiyedu.engine.PdfProcessorEngine
 import com.bspblueprint.kaiyedu.engine.Stamp
@@ -17,6 +18,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.Random
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Runs on a virtual phone, with the real Android and PDF code. */
 @RunWith(AndroidJUnit4::class)
@@ -63,5 +66,27 @@ class OnPhoneTest {
         assertTrue(engine.compressPdf(pdf, small, CompressionLevel.EXTREME))
         assertTrue(small.length() < pdf.length() * 0.7)
         assertEquals(1, PdfPages.open(small).count)
+    }
+
+    @Test fun aFormattedWordFileKeepsItsLookAsPdf() = runBlocking {
+        val word = file("look.docx")
+        ZipOutputStream(word.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write("""<w:document xmlns:w="w"><w:body><w:p><w:pPr><w:shd w:val="clear" w:fill="FF0000"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Title தமிழ்</w:t></w:r></w:p>
+                <w:p><w:r><w:br w:type="page"/><w:t>Second</w:t></w:r></w:p></w:body></w:document>""".toByteArray())
+            zip.closeEntry()
+        }
+        val look = OfficeParserEngine().formatted(word)
+        val one = file("look.pdf")
+        engine.officeToPdf(look, one)
+        val pages = PdfPages.open(one)
+        assertEquals(2, pages.count)
+        assertTrue(red(pages.render(0)!!, 0.8f, 0.12f))
+        assertTrue(!red(pages.render(0)!!, 0.5f, 0.5f))
+        assertTrue("Second" in engine.extractText(one))
+        // a workbook prints each sheet and joins them
+        val both = file("both.pdf")
+        engine.officeToPdf(look + look, both)
+        assertEquals(4, PdfPages.open(both).count)
     }
 }
