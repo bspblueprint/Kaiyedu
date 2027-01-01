@@ -13,7 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -24,24 +24,34 @@ import kotlin.coroutines.resumeWithException
  * It lives in this package because the two callbacks it needs can only be made from here.
  */
 object PagePrinter {
-    suspend fun save(context: Context, page: OfficePage, target: File) = withContext(Dispatchers.Main) {
-        val view = OfficeWeb.create(context)
+    suspend fun save(context: Context, pages: List<OfficePage>, targets: List<File>) = withContext(Dispatchers.Main) {
+        var view = OfficeWeb.create(context)
         try {
-            // it is never on screen, so it has to be given a size before it lays anything out
-            val width = (page.width * 96 / 72).toInt().coerceIn(300, 4000)
-            view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY))
-            view.layout(0, 0, width, 1200)
-            val loaded = CompletableDeferred<Unit>()
-            OfficeWeb.load(view, page) { loaded.complete(Unit) }
-            withTimeout(60_000) {
-                loaded.await()
-                delay(300)
-                print(view, page, target)
+            for ((page, target) in pages.zip(targets)) {
+                if (!attempt(view, page, target)) {
+                    // now and then a web view stops answering; a new one works
+                    view.destroy()
+                    view = OfficeWeb.create(context)
+                    if (!attempt(view, page, target)) throw IOException("The PDF could not be made: the phone did not answer.")
+                }
             }
         } finally {
             view.destroy()
         }
     }
+
+    private suspend fun attempt(view: WebView, page: OfficePage, target: File): Boolean = withTimeoutOrNull(25_000) {
+        // it is never on screen, so it has to be given a size before it lays anything out
+        val width = (page.width * 96 / 72).toInt().coerceIn(300, 4000)
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, width, 1200)
+        val loaded = CompletableDeferred<Unit>()
+        OfficeWeb.load(view, page) { loaded.complete(Unit) }
+        loaded.await()
+        delay(300)
+        print(view, page, target)
+        true
+    } ?: false
 
     private suspend fun print(view: WebView, page: OfficePage, target: File) = suspendCancellableCoroutine<Unit> { wait ->
         fun mils(points: Float) = (points / 72 * 1000).toInt()

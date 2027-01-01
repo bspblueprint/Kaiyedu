@@ -60,7 +60,7 @@ object WordHtml {
                 ".lead{display:flex;align-items:baseline}.lead i{flex:1;margin:0 3pt;min-width:12pt}.lead i.dot{border-bottom:1pt dotted #555}" +
                 ".box{border:.75pt solid #999;padding:4pt;text-indent:0;display:inline-block;vertical-align:top;white-space:normal}.gone{border:1pt dashed #999;color:#666;padding:6pt;display:inline-block;font-size:9pt;text-indent:0}" +
                 ".notes{border-top:.75pt solid #888;margin-top:18pt;padding-top:4pt;font-size:9pt}" +
-                "@media print{html{background:#fff}.page{width:auto;padding:0;min-height:0}.header{margin-top:0}.brk{height:0;margin:0;break-after:page}tr,img{break-inside:avoid}.lead{break-inside:avoid}}"
+                "*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@media print{html{background:#fff}.page{width:auto;padding:0;min-height:0}.header{margin-top:0}.brk{height:0;margin:0;break-after:page}tr,img{break-inside:avoid}.lead{break-inside:avoid}}"
             val html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=${(width * 96 / 72).toInt()}\">" +
                 "<style>$css</style></head><body><div class=\"page\">" +
                 (if (header.isEmpty()) "" else "<div class=\"header\">$header</div>") + content +

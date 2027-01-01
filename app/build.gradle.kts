@@ -20,8 +20,7 @@ android {
         versionName = "1.0.$buildNumber"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // 64-bit phones, and the virtual phones of the automatic test
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        buildConfigField("String", "REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: "bspblueprint/Kaiyedu"}\"")
     }
 
     signingConfigs {
@@ -35,7 +34,10 @@ android {
     }
 
     buildTypes {
+        // the virtual phones of the automatic test need x86_64; real phones don't, and the app is smaller without it
+        debug { ndk { abiFilters += listOf("arm64-v8a", "x86_64") } }
         release {
+            ndk { abiFilters += "arm64-v8a" }
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (keyFile != null) "fixed" else "debug")
         }
@@ -52,6 +54,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

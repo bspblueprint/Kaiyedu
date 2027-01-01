@@ -325,7 +325,7 @@ object SheetHtml {
                 "td{border-right:.75pt solid $line;border-bottom:.75pt solid $line;padding:0 2pt;white-space:pre;vertical-align:bottom;line-height:1.2;box-sizing:border-box}" +
                 "th{background:#f0f0f0;color:#555;font:9pt sans-serif;border-right:.75pt solid #c8c8c8;border-bottom:.75pt solid #c8c8c8;padding:0;position:sticky;left:0;z-index:3;box-sizing:border-box}" +
                 "thead th{top:0;left:auto;height:15pt;z-index:5}thead th.corner{left:0;z-index:6}.note{color:#666;font:10pt sans-serif;padding:8pt}" +
-                "@media print{th,.h{display:none}td{position:static!important}tr{break-inside:avoid}}")
+                "*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@media print{th,.h{display:none}td{position:static!important}tr{break-inside:avoid}}")
             for ((text, id) in classes) css.append(".c$id{$text}")
             val html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><style>$css</style></head><body>$body</body></html>"
             // a PDF page as wide as the sheet, so no column is cut off

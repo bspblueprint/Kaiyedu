@@ -286,7 +286,7 @@ class PdfProcessorEngine(private val context: Context) {
     suspend fun officeToPdf(pages: List<OfficePage>, outputFile: File) {
         val parts = pages.map { File.createTempFile("page", ".pdf", context.cacheDir) }
         try {
-            pages.zip(parts).forEach { (page, file) -> PagePrinter.save(context, page, file) }
+            PagePrinter.save(context, pages, parts)
             withContext(Dispatchers.IO) {
                 if (parts.size == 1) parts[0].copyTo(outputFile, overwrite = true)
                 else writeSafely(outputFile) { temp ->

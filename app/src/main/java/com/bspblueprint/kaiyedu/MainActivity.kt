@@ -2,6 +2,7 @@ package com.bspblueprint.kaiyedu
 
 import android.app.Activity
 import android.os.Bundle
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -15,8 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bspblueprint.kaiyedu.data.AppSettings
 import com.bspblueprint.kaiyedu.data.DocumentRepository
 import com.bspblueprint.kaiyedu.domain.model.DocType
 import com.bspblueprint.kaiyedu.domain.model.DocumentItem
@@ -33,6 +33,7 @@ import com.bspblueprint.kaiyedu.engine.*
 import com.bspblueprint.kaiyedu.ui.components.*
 import com.bspblueprint.kaiyedu.ui.screens.*
 import com.bspblueprint.kaiyedu.ui.theme.*
+import com.bspblueprint.kaiyedu.update.Updater
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
@@ -65,6 +66,8 @@ class MainActivity : ComponentActivity() {
         val ocrEngine = OcrScannerEngine(this)
         val ttsManager = DocumentTtsManager(this).also { voice = it }
         val translator = DocumentTranslator()
+        val settings = AppSettings(this)
+        ttsManager.setRate(settings.speed)
 
         setContent {
             KaiyeduTheme {
@@ -112,6 +115,15 @@ class MainActivity : ComponentActivity() {
                         } finally {
                             busy = null
                         }
+                    }
+                }
+
+                // A newer version is offered once each time the app opens
+                var offerUpdate by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    if (settings.checkUpdates) {
+                        Updater.check(quiet = true)
+                        offerUpdate = Updater.state.value.release != null
                     }
                 }
 
@@ -311,6 +323,7 @@ class MainActivity : ComponentActivity() {
                     key(activeTitle, activeText) {
                     DocumentWorkspaceScreen(
                         fileName = activeTitle!!,
+                        translateTo = settings.translateTo,
                         isPdfFile = activeIsPdf,
                         initialContent = activeText,
                         pages = activePages,
@@ -419,7 +432,14 @@ class MainActivity : ComponentActivity() {
                                 NavTab.TOOLS -> ToolsHubScreen(
                                     onToolSelected = { handleToolAction(it) }
                                 )
-                                NavTab.ME -> ProfileSummaryScreen(documentCount = documents.size)
+                                NavTab.SETTINGS -> SettingsScreen(
+                                    settings = settings,
+                                    fileCount = documents.size,
+                                    fileSize = Formatter.formatShortFileSize(this@MainActivity, documents.sumOf { it.sizeBytes }),
+                                    onCheck = { scope.launch { Updater.check() } },
+                                    onUpdate = { scope.launch { Updater.update(applicationContext) } },
+                                    onSpeed = { ttsManager.setRate(it) }
+                                )
                             }
                         }
 
@@ -437,6 +457,21 @@ class MainActivity : ComponentActivity() {
                             confirmButton = { TextButton(onClick = { message = null }) { Text("OK") } }
                         )
                     }
+                }
+                if (offerUpdate && activeTitle == null && selectedTab != NavTab.SETTINGS) {
+                    AlertDialog(
+                        onDismissRequest = { offerUpdate = false },
+                        title = { Text("New version") },
+                        text = { Text(Updater.state.value.text) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                offerUpdate = false
+                                selectedTab = NavTab.SETTINGS // shows the progress
+                                scope.launch { Updater.update(applicationContext) }
+                            }) { Text("Update") }
+                        },
+                        dismissButton = { TextButton(onClick = { offerUpdate = false }) { Text("Later") } }
+                    )
                 }
                 busy?.let { what ->
                     // Covers the screen so a second tap can't start another job
@@ -457,44 +492,3 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
-
-@Composable
-private fun ProfileSummaryScreen(documentCount: Int) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(CircleShape)
-                .background(CobaltBlue),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
-        }
-        Spacer(Modifier.height(14.dp))
-        Text("Kaiyedu", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Your files stay on this phone", color = TextSecondary, fontSize = 13.sp)
-        Spacer(Modifier.height(20.dp))
-        Surface(
-            color = SurfaceDark,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("Workspace Files: $documentCount", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Everything runs on the phone. The scanner and each translation language download once from Google. Uninstalling the app deletes its files, so share out the ones you need.",
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
-            }
-        }
-    }
-}

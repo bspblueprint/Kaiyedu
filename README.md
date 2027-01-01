@@ -11,6 +11,7 @@ An Android app for PDF and Office files. Files stay on the phone. Kotlin, Jetpac
 - **Listen**, in the language of the text, if that voice is installed on the phone.
 - **Translate** between 12 languages, Tamil included. Each language downloads once.
 - **Compress** PDFs, turn **pictures into a PDF**, and save any text as a PDF.
+- **Settings**: updates from this repository's releases, listening speed, translation language.
 
 ## Not there yet
 Saving as Word, Excel or PowerPoint; PowerPoint layout; charts, and pictures in Excel; changing text inside scanned pages; tables in PDFs; listening with lock-screen controls; PDFs locked with a password; the old .doc, .xls and .ppt formats.

@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun DocumentWorkspaceScreen(
     fileName: String,
+    translateTo: String,
     isPdfFile: Boolean,
     initialContent: String,
     pages: PdfPages?,
@@ -527,7 +528,7 @@ fun DocumentWorkspaceScreen(
     // Feature 6: Instant Document Translator Dialog
     if (showTranslateDialog) {
         var sourceCode by remember { mutableStateOf(SpeechText.languageOf(documentText) ?: textLanguage ?: TranslateLanguage.ENGLISH) }
-        var targetCode by remember { mutableStateOf(if (sourceCode == TranslateLanguage.TAMIL) TranslateLanguage.ENGLISH else TranslateLanguage.TAMIL) }
+        var targetCode by remember { mutableStateOf(if (sourceCode != translateTo) translateTo else if (sourceCode == TranslateLanguage.ENGLISH) TranslateLanguage.TAMIL else TranslateLanguage.ENGLISH) }
 
         AlertDialog(
             onDismissRequest = { showTranslateDialog = false },

@@ -23,7 +23,6 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
-import com.tom_roush.pdfbox.pdmodel.font.PDType3Font
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.util.Matrix
 import com.tom_roush.pdfbox.util.Vector
@@ -142,7 +141,7 @@ class PdfTextEditor(private val document: PDDocument, private val page: PDPage, 
             val i = index++
             val source = at ?: return
             val state = graphicsState.textState
-            if (font.isVertical || font is PDType3Font || !state.renderingMode.isFill || state.fontSize == 0f) return
+            if (font.isVertical || !state.renderingMode.isFill || state.fontSize == 0f) return
             val text = runCatching { font.toUnicode(code) }.getOrNull()?.takeIf { it.isNotEmpty() && it[0] != '\u0000' } ?: return
             val m = floatArrayOf(matrix.getValue(0, 0), matrix.getValue(0, 1), matrix.getValue(1, 0), matrix.getValue(1, 1), matrix.getValue(2, 0), matrix.getValue(2, 1))
             val (x, y) = PageGeometry.shown(box, m[4], m[5])

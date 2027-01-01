@@ -27,7 +27,7 @@ enum class NavTab(val label: String, val filled: ImageVector, val outlined: Imag
     FILES("Files", Icons.Rounded.Folder, Icons.Outlined.Folder),
     SCAN("Scan", Icons.Rounded.DocumentScanner, Icons.Outlined.DocumentScanner),
     TOOLS("Tools", Icons.Rounded.GridView, Icons.Outlined.GridView),
-    ME("Me", Icons.Rounded.Person, Icons.Outlined.Person)
+    SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
 @Composable

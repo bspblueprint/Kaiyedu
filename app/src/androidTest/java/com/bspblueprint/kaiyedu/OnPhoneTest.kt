@@ -82,7 +82,9 @@ class OnPhoneTest {
         engine.officeToPdf(look, one)
         val pages = PdfPages.open(one)
         assertEquals(2, pages.count)
-        assertTrue(red(pages.render(0)!!, 0.8f, 0.12f))
+        val first = pages.render(0)!!
+        val rows = (0 until first.height).filter { Color.red(first.getPixel(first.width * 8 / 10, it)) > 200 && Color.green(first.getPixel(first.width * 8 / 10, it)) < 80 }
+        assertTrue("red rows ${rows.firstOrNull()}..${rows.lastOrNull()} of ${first.height}", rows.size > 40 && rows.first() < first.height / 5)
         assertTrue(!red(pages.render(0)!!, 0.5f, 0.5f))
         assertTrue("Second" in engine.extractText(one))
         // a workbook prints each sheet and joins them
@@ -94,7 +96,9 @@ class OnPhoneTest {
     @Test fun textInAPdfCanBeChanged() = runBlocking {
         val original = file("t.pdf")
         engine.createPdfFromText("Total charges 713.00\n\n\n\nOther line", original)
-        val block = engine.textBlocks(original, 0).first { "713.00" in it.text }
+        val found = engine.textBlocks(original, 0)
+        assertTrue("found only $found", found.any { "713.00" in it.text })
+        val block = found.first { "713.00" in it.text }
         val changed = file("t2.pdf")
         engine.changeText(original, changed, 0, block.id, TextChange(text = block.text.replace("713.00", "₹842.50 மொத்தம்")))
         val text = engine.extractText(changed)
