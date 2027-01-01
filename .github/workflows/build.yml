@@ -1,0 +1,149 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # One permanent key, so each new version installs over the last one. It is locked with the
+      # KEYSTORE_PASSWORD secret (16 or more characters), made once, and kept on the "signing-key" branch.
+      - name: Prepare signing key
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::warning title=Throwaway key::Add a KEYSTORE_PASSWORD secret so new versions can install over old ones."; exit 0
+          fi
+          if [ ${#KEYSTORE_PASSWORD} -lt 16 ]; then
+            echo "::error title=Password too short::KEYSTORE_PASSWORD needs at least 16 characters."; exit 1
+          fi
+          k="$RUNNER_TEMP/release.p12"
+          if [ -n "$(git ls-remote --heads origin signing-key)" ]; then
+            git fetch --depth 1 origin signing-key
+            git show FETCH_HEAD:release.p12 > "$k"
+          else
+            keytool -genkeypair -keystore "$k" -storetype PKCS12 -storepass:env KEYSTORE_PASSWORD -alias kaiyedu -keyalg RSA -keysize 4096 \
+              -validity 18250 -dname "CN=Kaiyedu"
+            d=$(mktemp -d); cp "$k" "$d/release.p12"
+            printf 'The locked signing key. Do not delete this branch.\n' > "$d/README.md"
+            cd "$d"; git init -q -b signing-key; git add -A
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Locked signing key"
+            git push -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" signing-key
+          fi
+          echo "KAIYEDU_KEYSTORE=$k" >> "$GITHUB_ENV"
+
+      - name: Test and build
+        env:
+          KEYSTORE_PASSWORD: ${{ env.KAIYEDU_KEYSTORE != '' && secrets.KEYSTORE_PASSWORD || '' }}
+        run: |
+          gradle testDebugUnitTest assembleRelease assembleDebug assembleDebugAndroidTest 2>&1 | tee build.log
+          mkdir -p out phone
+          cp app/build/outputs/apk/release/app-release.apk "out/Kaiyedu-1.0.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk phone/app.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk phone/test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kaiyedu-apk
+          path: out/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-test
+          path: phone/*.apk
+      - name: Say why it failed
+        if: failure()
+        run: |
+          [ -f build.log ] || exit 0
+          why=$(grep -E '^e:|What went wrong|^> |error:|FAILED|Exception:' build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Build log::$why"
+
+  # Android 11 is the Realme X; Android 15 stands in for the Pixel 9a.
+  phone:
+    name: phone (Android ${{ matrix.android }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: 11, api: 30 }
+          - { android: 15, api: 35 }
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phone-test
+          path: phone
+      - name: Start Android
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          sdkmanager --install emulator platform-tools "$image" > /dev/null < <(yes)
+          echo no | avdmanager create avd -n phone -k "$image" -d pixel_6 --force
+          nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 400 adb wait-for-device
+          timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Test on the phone
+        run: |
+          p=com.bspblueprint.kaiyedu
+          adb install -r phone/app.apk; adb install -r phone/test.apk
+          adb shell am instrument -w $p.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          grep -q "^OK (" result.txt
+          adb logcat -c
+          adb shell am start -W -n $p/.MainActivity
+          sleep 8
+          adb exec-out screencap -p > home-${{ matrix.api }}.png
+          adb logcat -d -s AndroidRuntime > crash.txt
+          if grep -q "FATAL EXCEPTION" crash.txt; then cat crash.txt >> result.txt; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-${{ matrix.api }}
+          path: "*.png"
+      - name: Say why it failed
+        if: failure()
+        run: |
+          why=$(head -60 result.txt 2>/dev/null | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Phone test::$why"
+
+  # Only a build that passed on both virtual phones is published.
+  release:
+    needs: [build, phone]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kaiyedu-apk
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="1.0.${{ github.run_number }}"
+          gh release create "v$v" out/*.apk --repo "${{ github.repository }}" --target "$GITHUB_SHA" --title "Kaiyedu $v" --notes "Tap **Kaiyedu-$v.apk** to download it, then open it to install."

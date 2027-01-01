@@ -1,0 +1,525 @@
+package com.bspblueprint.kaiyedu.ui.screens
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
+import com.bspblueprint.kaiyedu.domain.model.SupportedLanguage
+import com.bspblueprint.kaiyedu.engine.DocumentTranslator
+import com.bspblueprint.kaiyedu.engine.DocumentTtsManager
+import com.bspblueprint.kaiyedu.engine.PdfPages
+import com.bspblueprint.kaiyedu.engine.SpeechText
+import com.bspblueprint.kaiyedu.engine.Stamp
+import com.bspblueprint.kaiyedu.ui.components.SignaturePadDialog
+import com.bspblueprint.kaiyedu.ui.theme.CobaltBlue
+import com.bspblueprint.kaiyedu.ui.theme.ObsidianBg
+import com.bspblueprint.kaiyedu.ui.theme.SurfaceDark
+import com.bspblueprint.kaiyedu.ui.theme.TextSecondary
+import com.google.mlkit.nl.translate.TranslateLanguage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocumentWorkspaceScreen(
+    fileName: String,
+    isPdfFile: Boolean,
+    initialContent: String,
+    pages: PdfPages?,
+    message: String?,
+    onMessage: (String?) -> Unit,
+    canUndo: Boolean,
+    onUndo: () -> Unit,
+    startInEditMode: Boolean = false,
+    openSignatureOnStart: Boolean = false,
+    openTranslateOnStart: Boolean = false,
+    autoStartTts: Boolean = false,
+    openCompressOnStart: Boolean = false,
+    ttsManager: DocumentTtsManager,
+    translator: DocumentTranslator,
+    onSaveAndConvertToPdf: (editedText: String, signature: Bitmap?, onSaved: () -> Unit) -> Unit,
+    onStamp: (page: Int, fx: Float, fy: Float, stamp: Stamp) -> Unit,
+    onCompressPdf: (CompressionLevel) -> Unit,
+    onBack: () -> Unit
+) {
+    var documentText by remember(initialContent) { mutableStateOf(initialContent) }
+    var isEditing by remember { mutableStateOf(startInEditMode) }
+    var showVisualPdfPages by remember { mutableStateOf(pages != null && !startInEditMode) }
+    var placing by remember { mutableStateOf<Stamp?>(null) } // waiting for a tap on the page
+    var showAddText by remember { mutableStateOf(false) }
+    var savedText by remember(initialContent) { mutableStateOf(initialContent) }
+    var askLeave by remember { mutableStateOf(false) }
+    var textLanguage by remember { mutableStateOf<String?>(null) }
+    val onPages = pages != null && showVisualPdfPages && !isEditing
+    var showSignaturePad by remember { mutableStateOf(openSignatureOnStart) }
+    var capturedSignature by remember { mutableStateOf<Bitmap?>(null) }
+    var showTranslateDialog by remember { mutableStateOf(openTranslateOnStart) }
+    var showCompressDialog by remember { mutableStateOf(openCompressOnStart) }
+    var isTranslating by remember { mutableStateOf(false) }
+
+    val isSpeaking by ttsManager.isSpeaking.collectAsState()
+    val speechRate by ttsManager.speechRate.collectAsState()
+    val ttsProgress by ttsManager.progressPercent.collectAsState()
+    val voiceProblem by ttsManager.problem.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    fun leave() { if (placing != null) placing = null else if (documentText != savedText) askLeave = true else onBack() }
+    BackHandler { leave() }
+
+    LaunchedEffect(voiceProblem) {
+        voiceProblem?.let { onMessage(it); ttsManager.clearProblem() }
+    }
+
+    LaunchedEffect(autoStartTts, initialContent) {
+        if (autoStartTts && initialContent.isNotBlank()) {
+            ttsManager.startReading(initialContent)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { ttsManager.stop() }
+    }
+
+    Scaffold(
+        modifier = Modifier.imePadding(),
+        containerColor = ObsidianBg,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(fileName, color = Color.White, fontSize = 16.sp, maxLines = 1)
+                        if (capturedSignature != null) {
+                            Text("Signature attached ✓", color = Color(0xFF34D399), fontSize = 11.sp)
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = { leave() }) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                },
+                actions = {
+                    // Feature 1: Listen To Documents Anywhere
+                    IconButton(onClick = {
+                        if (isSpeaking) ttsManager.stop()
+                        else ttsManager.startReading(documentText, textLanguage)
+                    }) {
+                        Icon(
+                            imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.Rounded.Headphones,
+                            contentDescription = "Listen",
+                            tint = if (isSpeaking) Color(0xFF38BDF8) else Color.White
+                        )
+                    }
+
+                    // Feature 6: Translate Documents Instantly
+                    IconButton(onClick = { showTranslateDialog = true }) {
+                        Icon(Icons.Rounded.Translate, contentDescription = "Translate", tint = Color.White)
+                    }
+
+                    // Compress PDF
+                    if (isPdfFile) {
+                        IconButton(onClick = { showCompressDialog = true }) {
+                            Icon(Icons.Rounded.Compress, contentDescription = "Compress PDF", tint = Color.White)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceDark)
+            )
+        },
+        bottomBar = {
+            Column(modifier = Modifier.background(SurfaceDark).navigationBarsPadding()) {
+                // Audio TTS Player Bar when listening
+                if (isSpeaking) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF172554))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFF38BDF8))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Reading aloud (${(ttsProgress * 100).toInt()}%)",
+                                color = Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1.0f, 1.25f, 1.5f).forEach { speed ->
+                                FilterChip(
+                                    selected = speechRate == speed,
+                                    onClick = { ttsManager.setRate(speed) },
+                                    label = { Text("${speed}x", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Action Bar: Unlimited Edit, Sign PDF, Edit & Convert in 1 Step
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { if (onPages) showAddText = true else isEditing = !isEditing },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            if (isEditing) Icons.Rounded.Visibility else Icons.Rounded.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (onPages) "Add text" else if (isEditing) "Preview" else "Edit", fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = { showSignaturePad = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sign", fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = {
+                            val text = documentText
+                            onSaveAndConvertToPdf(text, capturedSignature) { savedText = text; capturedSignature = null }
+                        },
+                        enabled = documentText.isNotBlank() && !isTranslating,
+                        colors = ButtonDefaults.buttonColors(containerColor = CobaltBlue),
+                        modifier = Modifier.weight(1.35f)
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (pages != null) "Text to PDF" else "Save as PDF", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            message?.let { msg ->
+                Surface(
+                    color = Color(0xFF1E3A5F),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(msg, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (canUndo) TextButton(onClick = onUndo) { Text("Undo", color = Color.White, fontSize = 12.sp) }
+                        TextButton(onClick = { onMessage(null) }) {
+                            Text("OK", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            if (placing != null) {
+                Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tap the spot on the page", color = Color(0xFF34D399), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { placing = null }) { Text("Cancel") }
+                }
+            }
+
+            if (pages != null && !isEditing) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = showVisualPdfPages,
+                        onClick = { showVisualPdfPages = true },
+                        label = { Text("PDF Pages (${pages.count})") }
+                    )
+                    FilterChip(
+                        selected = !showVisualPdfPages,
+                        onClick = { showVisualPdfPages = false },
+                        label = { Text("Text only") }
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    isTranslating -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(color = CobaltBlue)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Downloading language pack & translating...", color = TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+
+                    isEditing -> {
+                        // Feature 4: Edit PDFs & Documents Faster & Without Any Limits
+                        OutlinedTextField(
+                            value = documentText,
+                            onValueChange = { documentText = it },
+                            modifier = Modifier.fillMaxSize(),
+                            textStyle = LocalTextStyle.current.copy(color = Color.White, lineHeight = 22.sp),
+                            label = { Text("Text of the document") }
+                        )
+                    }
+
+                    pages != null && showVisualPdfPages -> {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(pages.count) { index ->
+                                PdfPageView(pages, index) { fx, fy ->
+                                    placing?.let { stamp -> placing = null; onStamp(index, fx, fy, stamp) }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SurfaceDark)
+                                .padding(16.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = documentText.ifBlank { "No text found. If these are scanned pages, use Scan to Text." },
+                                color = Color(0xFFE5E7EB),
+                                fontSize = 14.sp,
+                                lineHeight = 22.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Feature 3: Signature Pad Modal
+    if (showSignaturePad) {
+        SignaturePadDialog(
+            onDismiss = { showSignaturePad = false },
+            onSignatureCaptured = { sigBitmap ->
+                showSignaturePad = false
+                if (pages != null) {
+                    isEditing = false
+                    showVisualPdfPages = true
+                    placing = Stamp.Signature(sigBitmap)
+                } else {
+                    capturedSignature = sigBitmap
+                    onMessage("Signature ready. It goes at the end when you tap Save as PDF.")
+                }
+            }
+        )
+    }
+
+    if (showAddText) {
+        var words by remember { mutableStateOf("") }
+        var size by remember { mutableFloatStateOf(12f) }
+        AlertDialog(
+            onDismissRequest = { showAddText = false },
+            containerColor = SurfaceDark,
+            title = { Text("Add text to the page", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = words, onValueChange = { words = it }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(9f to "Small", 12f to "Normal", 18f to "Large").forEach { (pt, name) ->
+                            FilterChip(selected = size == pt, onClick = { size = pt }, label = { Text(name) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = words.isNotBlank(), onClick = { showAddText = false; placing = Stamp.Words(words.trim(), size) }) { Text("Place it") }
+            },
+            dismissButton = { TextButton(onClick = { showAddText = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (askLeave) {
+        AlertDialog(
+            onDismissRequest = { askLeave = false },
+            containerColor = SurfaceDark,
+            title = { Text("Leave without saving?", color = Color.White) },
+            text = { Text("Your text changes are not saved as a PDF yet.", color = TextSecondary) },
+            confirmButton = { TextButton(onClick = { askLeave = false; onBack() }) { Text("Leave") } },
+            dismissButton = { TextButton(onClick = { askLeave = false }) { Text("Keep editing") } }
+        )
+    }
+
+    // Feature 6: Instant Document Translator Dialog
+    if (showTranslateDialog) {
+        var sourceCode by remember { mutableStateOf(SpeechText.languageOf(documentText) ?: textLanguage ?: TranslateLanguage.ENGLISH) }
+        var targetCode by remember { mutableStateOf(if (sourceCode == TranslateLanguage.TAMIL) TranslateLanguage.ENGLISH else TranslateLanguage.TAMIL) }
+
+        AlertDialog(
+            onDismissRequest = { showTranslateDialog = false },
+            containerColor = SurfaceDark,
+            title = { Text("Translate Document Instantly", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text("From", color = TextSecondary, fontSize = 13.sp)
+                    LanguageChips(sourceCode) { sourceCode = it }
+                    Text("To", color = TextSecondary, fontSize = 13.sp)
+                    LanguageChips(targetCode) { targetCode = it }
+                    Text("The first time, each language downloads about 30 MB. After that it works offline.", color = TextSecondary, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                Button(enabled = sourceCode != targetCode && documentText.isNotBlank(), onClick = {
+                    showTranslateDialog = false
+                    ttsManager.stop()
+                    scope.launch {
+                        isTranslating = true
+                        showVisualPdfPages = false
+                        try {
+                            documentText = translator.translateText(documentText, sourceCode, targetCode)
+                            textLanguage = targetCode
+                            onMessage("Translated. Tap the PDF button to keep it.")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onMessage("Could not translate. The first use of a language needs the internet.")
+                        } finally {
+                            isTranslating = false
+                        }
+                    }
+                }) {
+                    Text("Translate Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTranslateDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // PDF Compression Level Dialog
+    if (showCompressDialog) {
+        AlertDialog(
+            onDismissRequest = { showCompressDialog = false },
+            containerColor = SurfaceDark,
+            title = { Text("Compress PDF File Size", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompressionLevel.entries.forEach { level ->
+                        Surface(
+                            onClick = {
+                                showCompressDialog = false
+                                onCompressPdf(level)
+                            },
+                            color = Color(0xFF272A33),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(level.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(level.description, color = TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showCompressDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+
+/** One page, drawn when it scrolls into view. [onTap] gets the spot as fractions of the page. */
+@Composable
+private fun PdfPageView(pages: PdfPages, index: Int, onTap: (Float, Float) -> Unit) {
+    val picture by produceState<Bitmap?>(null, pages, index) {
+        value = try {
+            pages.render(index)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+    val tap by rememberUpdatedState(onTap)
+    val shown = picture
+    if (shown == null) {
+        Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(Color.White), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = CobaltBlue)
+        }
+    } else {
+        Image(
+            bitmap = remember(shown) { shown.asImageBitmap() },
+            contentDescription = "Page ${index + 1}",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(shown.width.toFloat() / shown.height)
+                .pointerInput(pages) {
+                    detectTapGestures { spot -> tap(spot.x / size.width, spot.y / size.height) }
+                }
+        )
+    }
+}
+
+@Composable
+private fun LanguageChips(selected: String, onSelect: (String) -> Unit) {
+    SupportedLanguage.ALL.chunked(3).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            row.forEach { lang ->
+                FilterChip(
+                    selected = selected == lang.code,
+                    onClick = { onSelect(lang.code) },
+                    label = { Text(lang.displayName, fontSize = 11.sp, maxLines = 1) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}

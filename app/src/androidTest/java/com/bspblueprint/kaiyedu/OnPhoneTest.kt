@@ -1,0 +1,67 @@
+package com.bspblueprint.kaiyedu
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
+import com.bspblueprint.kaiyedu.engine.PdfPages
+import com.bspblueprint.kaiyedu.engine.PdfProcessorEngine
+import com.bspblueprint.kaiyedu.engine.Stamp
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.Random
+
+/** Runs on a virtual phone, with the real Android and PDF code. */
+@RunWith(AndroidJUnit4::class)
+class OnPhoneTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val engine = PdfProcessorEngine(context)
+    private fun file(name: String) = File(context.cacheDir, name).apply { delete() }
+
+    private fun red(bitmap: Bitmap, fx: Float, fy: Float): Boolean {
+        val c = bitmap.getPixel((fx * (bitmap.width - 1)).toInt(), (fy * (bitmap.height - 1)).toInt())
+        return Color.red(c) > 200 && Color.green(c) < 80
+    }
+
+    @Test fun signingKeepsThePageAndLandsOnTheTap() = runBlocking {
+        val original = file("a.pdf")
+        engine.createPdfFromText("Invoice number 4471\n".repeat(120), original)
+        val signature = Bitmap.createBitmap(300, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val signed = file("b.pdf")
+        engine.stampPdf(original, signed, 1, 0.5f, 0.75f, Stamp.Signature(signature))
+        assertEquals(engine.extractText(original), engine.extractText(signed))
+        val pages = PdfPages.open(signed)
+        assertEquals(PdfPages.open(original).count, pages.count)
+        assertTrue(red(pages.render(1)!!, 0.5f, 0.75f))
+        assertTrue(!red(pages.render(0)!!, 0.5f, 0.75f))
+    }
+
+    @Test fun tamilTextIsDrawn() = runBlocking {
+        val out = file("ta.pdf")
+        engine.createPdfFromText("வணக்கம் தமிழ் ₹500", out)
+        val page = PdfPages.open(out).render(0)!!
+        val dark = (0 until page.width).sumOf { x -> (0 until 200).count { y -> Color.red(page.getPixel(x, y)) < 100 } }
+        assertTrue("only $dark dark points", dark > 300)
+    }
+
+    @Test fun compressionMakesPhotosSmaller() = runBlocking {
+        val photo = file("p.png")
+        val noise = Bitmap.createBitmap(1800, 1200, Bitmap.Config.ARGB_8888)
+        val random = Random(1)
+        Canvas(noise).apply { repeat(4000) { drawCircle(random.nextInt(1800).toFloat(), random.nextInt(1200).toFloat(), 30f, android.graphics.Paint().apply { color = random.nextInt() or (0xFF shl 24) }) } }
+        photo.outputStream().use { noise.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val pdf = file("p.pdf")
+        assertEquals(1, engine.convertImagesToPdf(listOf(Uri.fromFile(photo)), pdf))
+        val small = file("s.pdf")
+        assertTrue(engine.compressPdf(pdf, small, CompressionLevel.EXTREME))
+        assertTrue(small.length() < pdf.length() * 0.7)
+        assertEquals(1, PdfPages.open(small).count)
+    }
+}

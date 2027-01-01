@@ -1,0 +1,429 @@
+package com.bspblueprint.kaiyedu
+
+import android.app.Activity
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bspblueprint.kaiyedu.data.DocumentRepository
+import com.bspblueprint.kaiyedu.domain.model.DocType
+import com.bspblueprint.kaiyedu.domain.model.DocumentItem
+import com.bspblueprint.kaiyedu.engine.*
+import com.bspblueprint.kaiyedu.ui.components.*
+import com.bspblueprint.kaiyedu.ui.screens.*
+import com.bspblueprint.kaiyedu.ui.theme.*
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+
+    private var voice: DocumentTtsManager? = null
+
+    override fun onDestroy() {
+        voice?.shutdown()
+        super.onDestroy()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+
+        val repository = DocumentRepository(this)
+        val pdfEngine = PdfProcessorEngine(this)
+        val officeEngine = OfficeParserEngine()
+        val ocrEngine = OcrScannerEngine(this)
+        val ttsManager = DocumentTtsManager(this).also { voice = it }
+        val translator = DocumentTranslator()
+
+        setContent {
+            KaiyeduTheme {
+                val documents by repository.documents.collectAsState()
+                var selectedTab by remember { mutableStateOf(NavTab.HOME) }
+                var showCreateSheet by remember { mutableStateOf(false) }
+
+                // Active Workspace State
+                var activeDoc by remember { mutableStateOf<DocumentItem?>(null) }
+                var activeTitle by remember { mutableStateOf<String?>(null) }
+                var activeText by remember { mutableStateOf("") }
+                var activeIsPdf by remember { mutableStateOf(false) }
+                var activePages by remember { mutableStateOf<PdfPages?>(null) }
+                var startInEdit by remember { mutableStateOf(false) }
+                var startWithSign by remember { mutableStateOf(false) }
+                var startWithTranslate by remember { mutableStateOf(false) }
+                var startWithTts by remember { mutableStateOf(false) }
+                var pendingToolAction by remember { mutableStateOf<String?>(null) }
+
+                var startWithCompress by remember { mutableStateOf(false) }
+                var message by remember { mutableStateOf<String?>(null) }
+                var busy by remember { mutableStateOf<String?>(null) }
+                var undoCopy by remember { mutableStateOf<File?>(null) }
+
+                val scope = rememberCoroutineScope()
+
+                // Every job runs through here: it shows what is happening, and a failure becomes a message, not a crash
+                fun work(what: String, job: suspend () -> Unit) {
+                    if (busy != null) return
+                    busy = what
+                    message = null
+                    scope.launch {
+                        try {
+                            job()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: OutOfMemoryError) {
+                            message = "The phone ran out of memory for this file."
+                        } catch (e: Exception) {
+                            message = (e as? IOException)?.message ?: "That did not work with this file."
+                        } finally {
+                            busy = null
+                        }
+                    }
+                }
+
+                fun showPages(pages: PdfPages?) {
+                    activePages?.close()
+                    activePages = pages
+                }
+
+                suspend fun openItem(item: DocumentItem, action: String? = null) {
+                    val isPdf = item.type == DocType.PDF
+                    val text = if (isPdf) pdfEngine.extractText(item.file) else officeEngine.readOfficeDocument(item.file)
+                    showPages(if (isPdf) PdfPages.open(item.file) else null)
+                    activeDoc = item
+                    activeTitle = item.name
+                    activeText = text
+                    activeIsPdf = isPdf
+                    undoCopy = null
+                    startInEdit = action == "edit_convert" || (action == "edit_pdf" && !isPdf)
+                    startWithSign = action == "sign_pdf"
+                    startWithTranslate = action == "translate_doc"
+                    startWithTts = action == "listen_doc"
+                    startWithCompress = action == "compress_pdf" && isPdf
+                }
+
+                fun openDocumentItem(item: DocumentItem) = work("Opening…") { openItem(item) }
+
+                // Storage Access Framework (SAF) File Picker for PDF, Word, Excel, PowerPoint, Text
+                val openDocLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    val action = pendingToolAction
+                    pendingToolAction = null
+                    if (uri != null) work("Opening…") {
+                        val imported = repository.importFromUri(uri) ?: throw IOException("The file could not be read.")
+                        openItem(imported, action)
+                    }
+                }
+
+                // Multi-Image Picker for Image -> PDF or OCR Scan
+                val pickImagesLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.GetMultipleContents()
+                ) { uris ->
+                    if (uris.isNotEmpty()) work("Making the PDF…") {
+                        val outFile = repository.newFile("Images_${stamp()}.pdf")
+                        val added = pdfEngine.convertImagesToPdf(uris, outFile)
+                        repository.refreshDocuments()
+                        openItem(repository.itemFor(outFile))
+                        message = if (added == uris.size) "Made a PDF from $added picture(s)." else "Made a PDF, but only $added of ${uris.size} pictures could be read."
+                    }
+                }
+
+                // Feature 2: ML Kit Document Scanner -> Editable Text
+                val scannerOptions = remember {
+                    GmsDocumentScannerOptions.Builder()
+                        .setGalleryImportAllowed(true)
+                        .setPageLimit(12)
+                        .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                        .build()
+                }
+                val scannerClient = remember { GmsDocumentScanning.getClient(scannerOptions) }
+                val scanLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+                        val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
+                        if (uris.isNotEmpty()) work("Reading the pages…") {
+                            // Keep the real scan as the PDF; the text that was read from it goes in the text view
+                            val pdfFile = repository.newFile("Scan_${stamp()}.pdf")
+                            pdfEngine.convertImagesToPdf(uris, pdfFile)
+                            repository.refreshDocuments()
+                            openItem(repository.itemFor(pdfFile))
+                            activeText = ocrEngine.extractEditableTextFromMultiple(uris)
+                            startInEdit = activeText.isNotBlank()
+                            message = if (activeText.isBlank()) "Scan saved. No English or Latin-script text was found in it." else "Scan saved. This is the text read from it."
+                        }
+                    }
+                }
+
+                fun launchDocumentPicker(actionId: String? = null) {
+                    pendingToolAction = actionId
+                    if (actionId == "sign_pdf" || actionId == "edit_pdf" || actionId == "compress_pdf") {
+                        openDocLauncher.launch(arrayOf("application/pdf"))
+                        return
+                    }
+                    openDocLauncher.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            "text/plain"
+                        )
+                    )
+                }
+
+                fun handleToolAction(toolId: String) {
+                    when (toolId) {
+                        "scan_ocr" -> {
+                            scannerClient.getStartScanIntent(this@MainActivity)
+                                .addOnSuccessListener { intentSender ->
+                                    scanLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                                }
+                                .addOnFailureListener {
+                                    Toast.makeText(this@MainActivity, "Camera scanner unavailable on this device", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                        "img_to_pdf" -> pickImagesLauncher.launch("image/*")
+                        "new_pdf" -> {
+                            showPages(null)
+                            activeDoc = null
+                            activeTitle = "New document"
+                            activeText = ""
+                            activeIsPdf = false
+                            undoCopy = null
+                            message = null
+                            startInEdit = true
+                            startWithSign = false
+                            startWithTranslate = false
+                            startWithTts = false
+                            startWithCompress = false
+                        }
+                        "edit_pdf", "sign_pdf", "edit_convert", "translate_doc", "listen_doc", "compress_pdf", "open_office" -> {
+                            launchDocumentPicker(toolId)
+                        }
+                    }
+                }
+
+                Box(Modifier.fillMaxSize()) {
+                if (activeTitle != null) {
+                    // A new screen for each opened file, so nothing is left over from the last one.
+                    // The pages are not part of the key: a stamped page refreshes in place.
+                    key(activeTitle, activeText) {
+                    DocumentWorkspaceScreen(
+                        fileName = activeTitle!!,
+                        isPdfFile = activeIsPdf,
+                        initialContent = activeText,
+                        pages = activePages,
+                        message = message,
+                        onMessage = { message = it },
+                        canUndo = undoCopy != null,
+                        onUndo = {
+                            val copy = undoCopy
+                            val target = activeDoc?.file
+                            if (copy != null && target != null) work("Undoing…") {
+                                withContext(Dispatchers.IO) { copy.copyTo(target, overwrite = true) }
+                                undoCopy = null
+                                showPages(PdfPages.open(target))
+                                repository.refreshDocuments()
+                            }
+                        },
+                        startInEditMode = startInEdit,
+                        openSignatureOnStart = startWithSign,
+                        openTranslateOnStart = startWithTranslate,
+                        autoStartTts = startWithTts,
+                        openCompressOnStart = startWithCompress,
+                        ttsManager = ttsManager,
+                        translator = translator,
+                        onSaveAndConvertToPdf = { editedText, signature, onSaved ->
+                            work("Saving…") {
+                                val base = activeDoc?.file?.nameWithoutExtension ?: "Document_${stamp()}"
+                                val outFile = repository.newFile("${base}_text.pdf")
+                                pdfEngine.createPdfFromText(editedText, outFile, signature)
+                                repository.refreshDocuments()
+                                onSaved()
+                                message = "Saved as ${outFile.name}. It is in Files."
+                            }
+                        },
+                        onStamp = { page, fx, fy, what ->
+                            val source = activeDoc?.file
+                            if (source != null) work("Saving…") {
+                                // The file the person opened is never changed: the first stamp makes a copy
+                                val edited = source.nameWithoutExtension.contains("_edited")
+                                val target = if (edited) source else repository.newFile("${source.nameWithoutExtension}_edited.pdf")
+                                val before = File(cacheDir, "undo.pdf")
+                                withContext(Dispatchers.IO) { source.copyTo(before, overwrite = true) }
+                                pdfEngine.stampPdf(before, target, page, fx, fy, what)
+                                showPages(PdfPages.open(target))
+                                activeDoc = repository.itemFor(target)
+                                undoCopy = before
+                                repository.refreshDocuments()
+                                message = "Saved in ${target.name}."
+                            }
+                        },
+                        onCompressPdf = { level ->
+                            val source = activeDoc?.file
+                            if (source != null) work("Compressing…") {
+                                val outFile = repository.newFile("${source.nameWithoutExtension}_small.pdf")
+                                undoCopy = null
+                                message = if (pdfEngine.compressPdf(source, outFile, level)) {
+                                    repository.refreshDocuments()
+                                    "${repository.itemFor(source).formattedSize} is now ${repository.itemFor(outFile).formattedSize}: ${outFile.name}"
+                                } else {
+                                    "This PDF can't be made smaller at this level."
+                                }
+                            }
+                        },
+                        onBack = {
+                            activeTitle = null
+                            activeDoc = null
+                            undoCopy = null
+                            message = null
+                            showPages(null)
+                        }
+                    )
+                    }
+                } else {
+                    Scaffold(
+                        containerColor = ObsidianBg,
+                        bottomBar = {
+                            FloatingBottomNavigationWithFab(
+                                selectedTab = selectedTab,
+                                onTabSelected = { tab ->
+                                    if (tab == NavTab.SCAN) handleToolAction("scan_ocr") else selectedTab = tab
+                                },
+                                onPlusClick = { showCreateSheet = true }
+                            )
+                        }
+                    ) { innerPadding ->
+                        Box(modifier = Modifier.fillMaxSize().padding(bottom = 0.dp)) {
+                            when (selectedTab) {
+                                NavTab.HOME, NavTab.SCAN -> HomeScreen(
+                                    documents = documents,
+                                    onOpenDocument = { openDocumentItem(it) },
+                                    onImportFileClick = { launchDocumentPicker() },
+                                    onQuickAction = { handleToolAction(it) },
+                                    onShareDocument = { repository.shareDocument(it) },
+                                    onDeleteDocument = { repository.deleteDocument(it) }
+                                )
+                                NavTab.FILES -> FilesScreen(
+                                    documents = documents,
+                                    onOpenDocument = { openDocumentItem(it) },
+                                    onImportFileClick = { launchDocumentPicker() },
+                                    onShareDocument = { repository.shareDocument(it) },
+                                    onDeleteDocument = { repository.deleteDocument(it) }
+                                )
+                                NavTab.TOOLS -> ToolsHubScreen(
+                                    onToolSelected = { handleToolAction(it) }
+                                )
+                                NavTab.ME -> ProfileSummaryScreen(documentCount = documents.size)
+                            }
+                        }
+
+                        if (showCreateSheet) {
+                            CreateActionBottomSheet(
+                                onDismiss = { showCreateSheet = false },
+                                onToolSelected = { handleToolAction(it) }
+                            )
+                        }
+                    }
+                    message?.let { text ->
+                        AlertDialog(
+                            onDismissRequest = { message = null },
+                            text = { Text(text) },
+                            confirmButton = { TextButton(onClick = { message = null }) { Text("OK") } }
+                        )
+                    }
+                }
+                busy?.let { what ->
+                    // Covers the screen so a second tap can't start another job
+                    Column(
+                        modifier = Modifier.fillMaxSize().background(Color(0xCC121316)).clickable(enabled = true, onClick = {}),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(color = CobaltBlue)
+                        Spacer(Modifier.height(12.dp))
+                        Text(what, color = Color.White)
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+private fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+
+@Composable
+private fun ProfileSummaryScreen(documentCount: Int) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(CobaltBlue),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("Kaiyedu", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Your files stay on this phone", color = TextSecondary, fontSize = 13.sp)
+        Spacer(Modifier.height(20.dp))
+        Surface(
+            color = SurfaceDark,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("Workspace Files: $documentCount", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Everything runs on the phone. The scanner and each translation language download once from Google. Uninstalling the app deletes its files, so share out the ones you need.",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}

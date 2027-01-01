@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A handbook (kaiyedu) with a signature on its cover. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M40,30h28a4,4 0 0 1 4,4v40a4,4 0 0 1 -4,4h-28a4,4 0 0 1 -4,-4v-40a4,4 0 0 1 4,-4z" />
+    <path android:fillColor="#93C5FD" android:pathData="M40,30h4v48h-4a4,4 0 0 1 -4,-4v-40a4,4 0 0 1 4,-4z" />
+    <path android:strokeColor="#2563EB" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M50,43h16M50,51h11" />
+    <path android:strokeColor="#2563EB" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M50,67c4,-6 6,4 9,0s4,-3 7,0" />
+</vector>
