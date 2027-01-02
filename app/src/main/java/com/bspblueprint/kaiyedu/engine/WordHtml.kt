@@ -578,7 +578,7 @@ object WordHtml {
 
     private val TAGS = Regex("<[^>]*>")
     private const val EDITOR_CSS = ".z{display:none}#paper{position:relative;margin:8px auto;background:#fff;color:#000;box-sizing:border-box;overflow-wrap:break-word}#flow{display:flow-root;position:relative}" +
-        "#floats{height:0}.fp{float:left;clear:both;width:0}.fg{float:left;clear:both;width:100%;position:relative}.cover{position:absolute;left:0;right:0;background:#fff;z-index:2;pointer-events:none}.strip{position:absolute;left:0;right:0;background:#525659;height:12px}p[data-k],p[data-n]{padding-top:var(--push,0)}" +
+        "#floats{height:0}.fp{float:left;clear:both;width:0}.fg{float:left;clear:both;width:100%;position:relative}.cover{position:absolute;left:0;right:0;background:#fff;z-index:2;pointer-events:none}.strip{position:absolute;left:0;right:0;background:#525659;height:12px}p[data-k],p[data-n],p[style*=\"text-indent:-\"]{padding-top:var(--push,0)}" +
         ".hf{position:absolute;z-index:3;pointer-events:none;color:#555;overflow:hidden}.tw{position:relative}.tw>table{position:absolute;left:0}.tw>table.mid{right:0}tr.gap>td{border:0!important;padding:0!important;background:none!important}" +
         ".brk{position:relative;background:none;margin:0;height:0;overflow:hidden;-webkit-user-select:none;user-select:none}#doc{outline:none}#doc.on{-webkit-user-modify:read-write}#doc.on .brk::after{content:'Page break';position:absolute;top:1px;left:0;right:0;text-align:center;font:10px sans-serif;color:#888;border-top:1px dashed #aaa}" +
         "#doc.on [data-lock]{background:#f3f4f6}.kb::before{content:'\u2022';display:inline-block;text-indent:0;min-width:18pt}.kn::before{min-width:18pt}"

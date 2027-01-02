@@ -90,19 +90,19 @@ const K = (() => {
     wrapTables();
     setGaps(Math.max(pages, Math.ceil(doc.offsetHeight / P()) + 1));
     const heads = doc.querySelectorAll(':scope>p[style*="--push"]'); heads.forEach(e => e.style.removeProperty('--push'));
-    for (const e of doc.querySelectorAll(':scope>.brk,:scope>.tw,:scope>p[data-k],:scope>p[data-n]')) {
+    for (const e of doc.querySelectorAll(':scope>.brk,:scope>.tw,:scope>p[data-k],:scope>p[data-n],:scope>p[style*="text-indent:-"]')) {
       if (e.tagName === 'P') {
         if (!e.dataset.k) {
-          // the number of a list line must not stay behind on the page before its words
-          const t = y(e), end = pageAt(t) * P() + H; if (t >= end || t + e.offsetHeight <= end) continue;
+          // a line that begins further left fits beside the gap between two pages: its number would be lost there
+          const t = y(e), end = pageAt(t) * P() + H; if (t + e.offsetHeight <= end) continue;
           const first = document.createTreeWalker(e, 4).nextNode(); if (!first) continue;
           const r = document.createRange(); r.setStart(first, 0); r.setEnd(first, Math.min(1, first.length));
-          if (r.getBoundingClientRect().top - flow.getBoundingClientRect().top >= end) e.style.setProperty('--push', (end - t + 2) + 'px');
+          if (r.getBoundingClientRect().top - flow.getBoundingClientRect().top >= end) e.style.setProperty('--push', (end - t + G) + 'px');
           continue;
         }
         // a heading stays with the first line of what follows
         const t = y(e), end = pageAt(t) * P() + H, next = e.nextElementSibling;
-        if (next && next.className !== 'brk' && t > pageAt(t) * P() + 1 && t + e.offsetHeight + 34 > end && t < end) e.style.setProperty('--push', (end - t + 2) + 'px');
+        if (next && next.className !== 'brk' && t > pageAt(t) * P() + 1 && t + e.offsetHeight + 34 > end && t < end) e.style.setProperty('--push', (end - t) + 'px');
         continue;
       }
       if (e.className === 'brk') {
