@@ -35,7 +35,7 @@ fun ToolsHubScreen(onToolSelected: (String) -> Unit) {
         QuickToolItem("compress_pdf", "Compress PDF Size", "Shrink large PDFs with quality presets", Color(0xFFD97706), Icons.Rounded.Compress),
         QuickToolItem("img_to_pdf", "Images to PDF", "Combine multiple photos into one PDF", Color(0xFF9333EA), Icons.Rounded.Image),
         QuickToolItem("open_office", "Office Document Viewer", "Open Word, Excel & PowerPoint files", Color(0xFF16A34A), Icons.Rounded.TableChart),
-        QuickToolItem("new_pdf", "Write a PDF", "Type text and save it as a PDF", Color(0xFFDC2626), Icons.Rounded.PictureAsPdf)
+        QuickToolItem("new_doc", "New document", "Write a Word file, or save it as a PDF", Color(0xFF2563EB), Icons.Rounded.EditNote)
     )
 
     Column(

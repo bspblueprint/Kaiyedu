@@ -3,6 +3,7 @@ package com.bspblueprint.kaiyedu.engine
 import org.w3c.dom.Element
 import java.io.File
 import java.io.IOException
+import java.util.IdentityHashMap
 
 /** Turns a .docx file into a web page that looks like the document: styles, lists, tables, colours and pictures. */
 object WordHtml {
@@ -26,11 +27,21 @@ object WordHtml {
         val notes = ArrayList<String>()
         var links: Map<String, String> = emptyMap()
 
+        val fromPage = IdentityHashMap<Element, Int>()
+        val markers = LinkedHashMap<String, String>()
+        // the field being read: its code, and after the code whether it shows a page number
+        var fieldCode: StringBuilder? = null
+        var pageField: String? = null
+
         init { readNumbering() }
+
+        fun index(body: Element) { for (tag in listOf("p", "r", "tbl", "tc")) body.all(tag).forEachIndexed { i, e -> fromPage[e] = i } }
+        fun data(name: String, e: Element) = fromPage[e]?.let { " data-$name=\"$it\"" }.orEmpty()
 
         fun run(name: String): OfficePage {
             val main = "word/document.xml"
             val body = pack.xml(main)?.child("body") ?: throw IOException("The file is damaged: the document is missing")
+            index(body)
             val sections = body.all("sectPr")
             val page = sections.firstOrNull { it.child("pgSz") != null }
             val width = twips(page?.child("pgSz")?.at("w")) ?: 595.3
@@ -38,8 +49,8 @@ object WordHtml {
             val mar = page?.child("pgMar")
             val m = listOf("top", "right", "bottom", "left").map { Math.abs(twips(mar?.at(it)) ?: 72.0) }
             val mainLinks = pack.links(main)
-            fun part(kind: String): String {
-                val ref = sections.firstNotNullOfOrNull { s -> s.children(kind).firstOrNull { it.at("type") == "default" } } ?: return ""
+            fun part(kind: String, type: String = "default"): String {
+                val ref = sections.firstNotNullOfOrNull { s -> s.children(kind).firstOrNull { it.at("type") == type } } ?: return ""
                 val target = mainLinks[ref.getAttribute("r:id")] ?: return ""
                 val root = pack.xml(target) ?: return ""
                 links = pack.links(target)
@@ -48,6 +59,9 @@ object WordHtml {
             }
             val header = part("headerReference")
             val footer = part("footerReference")
+            val firstDiffers = page?.child("titlePg")?.let(::on) == true
+            val firstHeader = if (firstDiffers) part("headerReference", "first") else header
+            val firstFooter = if (firstDiffers) part("footerReference", "first") else footer
             links = mainLinks
             val content = blocks(body)
             val footnotes = notes.toList().joinToString("") { it }
@@ -56,7 +70,8 @@ object WordHtml {
                 ".page{box-sizing:border-box;background:#fff;color:#000;margin:0 auto;overflow-wrap:break-word;position:relative;$sheet}" +
                 ".header,.footer{color:#555;min-height:1em}.header{margin-top:-${num(maxOf(0.0, m[0] - 36))}pt;min-height:${num(maxOf(12.0, m[0] - 36))}pt}.footer{margin-top:16pt}" +
                 "p{margin:0;white-space:pre-wrap;tab-size:36pt}img{max-width:100%}table{border-collapse:collapse}td{vertical-align:top}" +
-                ".m{display:inline-block;text-indent:0;white-space:pre}.brk{margin:18pt -${num(m[1])}pt 18pt -${num(m[3])}pt;height:10pt;background:#525659}" +
+                "[data-m]::before{content:attr(data-m);display:inline-block;text-indent:0;white-space:pre}" + markers.entries.joinToString("") { (css, name) -> ".$name::before{$css}" } +
+                ".brk{margin:18pt -${num(m[1])}pt 18pt -${num(m[3])}pt;height:10pt;background:#525659}" +
                 ".lead{display:flex;align-items:baseline}.lead i{flex:1;margin:0 3pt;min-width:12pt}.lead i.dot{border-bottom:1pt dotted #555}" +
                 ".box{border:.75pt solid #999;padding:4pt;text-indent:0;display:inline-block;vertical-align:top;white-space:normal}.gone{border:1pt dashed #999;color:#666;padding:6pt;display:inline-block;font-size:9pt;text-indent:0}" +
                 ".notes{border-top:.75pt solid #888;margin-top:18pt;padding-top:4pt;font-size:9pt}" +
@@ -66,8 +81,34 @@ object WordHtml {
                 (if (header.isEmpty()) "" else "<div class=\"header\">$header</div>") + content +
                 (if (footnotes.isEmpty()) "" else "<div class=\"notes\">$footnotes</div>") +
                 (if (footer.isEmpty()) "" else "<div class=\"footer\">$footer</div>") + "</div></body></html>"
-            return OfficePage(name, html, width.toFloat(), height.toFloat(), m.map { it.toFloat() })
+            val edge = listOf("header", "footer").map { Math.abs(twips(mar?.at(it)) ?: 36.0) }
+            val editor = { script: String ->
+                fun px(v: Double) = num(v * 96 / 72)
+                val pageCss = "html,body{margin:0;background:#525659}body{${runCss(defaultRun, null)}}" + css.substringAfter("position:relative;$sheet}").substringBefore("*{-webkit-print") + EDITOR_CSS
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-kaiyedu'\">" +
+                    "<meta name=\"viewport\" content=\"width=${(width * 96 / 72).toInt() + 16}\"><style>$pageCss</style></head><body><div id=\"paper\"><div id=\"flow\"><div id=\"floats\"></div><div id=\"doc\">$content</div>" +
+                    (if (footnotes.isEmpty()) "" else "<div class=\"notes\">$footnotes</div>") + "</div></div>" +
+                    "<template id=\"h1\">$firstHeader</template><template id=\"h\">$header</template><template id=\"f1\">$firstFooter</template><template id=\"f\">$footer</template>" +
+                    "<script nonce=\"kaiyedu\">const SHEET={w:${px(width)},h:${px(height)},m:[${m.joinToString(",") { px(it) }}],edge:[${edge.joinToString(",") { px(it) }}]},LISTS=${listsJs()},STYLES=${stylesJs()};\n$script</script></body></html>"
+            }
+            return OfficePage(name, html, width.toFloat(), height.toFloat(), m.map { it.toFloat() }, editor)
         }
+
+        fun js(text: String) = "\"" + text.map { c -> if (c.isLetterOrDigit() && c < '\u0080' || c in " .,:;-()%#") c.toString() else "\\u%04x".format(java.util.Locale.ROOT, c.code) }.joinToString("") + "\""
+
+        /** What the page needs to number lists again after an edit. */
+        fun listsJs() = levels.entries.joinToString(",", "{", "}") { (id, own) ->
+            js(id) + ":{g:" + js(abstractOf[id].orEmpty()) + ",l:{" + own.entries.joinToString(",") { (i, l) ->
+                "$i:[" + js(l.format) + "," + js(if (l.format == "bullet") l.text.map { symbol(it, l.run["font"]) }.joinToString("") else l.text) + ",${l.start}]"
+            } + "}}"
+        }
+
+        /** The styles the person can choose from, as far as this document has them. */
+        fun stylesJs() = listOf("normal" to "Normal", "title" to "Title", "heading 1" to "Heading 1", "heading 2" to "Heading 2", "heading 3" to "Heading 3").mapNotNull { (name, label) ->
+            val id = styleElements.entries.firstOrNull { (_, e) -> e.at("type") == "paragraph" && e.child("name")?.at("val")?.lowercase() == name }?.key ?: return@mapNotNull null
+            val st = style(id) ?: return@mapNotNull null
+            "{id:${js(id)},name:${js(label)},css:${js(paraCss(defaultPara + st.para - "num", defaultRun + st.run, true, true))}}"
+        }.joinToString(",", "[", "]")
 
         // ---- properties ----
 
@@ -135,6 +176,7 @@ object WordHtml {
                 }
                 "shd" -> shade(c)?.let { out["shd"] = it }
                 "pBdr" -> for (b in c.children()) border(b)?.let { out["b-" + b.tag] = it + "|" + (b.at("space")?.toIntOrNull()?.coerceIn(0, 31) ?: 1) }
+                "keepNext" -> out["keep"] = if (on(c)) "1" else "0"
                 "contextualSpacing" -> out["ctx"] = if (on(c)) "1" else "0"
                 "pageBreakBefore" -> out["pbb"] = if (on(c)) "1" else "0"
                 "tabs" -> c.children("tab").lastOrNull { it.at("val") in setOf("right", "end") }?.let { out["tab"] = if (it.at("leader") in setOf(null, "none")) "blank" else "dot" }
@@ -259,6 +301,23 @@ object WordHtml {
             return out.toString()
         }
 
+        fun paraCss(p: Map<String, String>, run: Map<String, String>, before: Boolean, after: Boolean): String {
+            val left = p["left"]?.toDouble() ?: 0.0
+            val first = p["first"]?.toDouble() ?: 0.0
+            val css = StringBuilder(runCss(run, defaultRun))
+            p["jc"]?.takeIf { it != "left" }?.let { css.append("text-align:$it;") }
+            if (before) p["before"]?.takeIf { it != "0" }?.let { css.append("margin-top:${it}pt;") }
+            if (after) p["after"]?.takeIf { it != "0" }?.let { css.append("margin-bottom:${it}pt;") }
+            css.append("line-height:${p["line"]?.ifEmpty { null } ?: "1.2"};")
+            if (left != 0.0) css.append("margin-left:${num(left)}pt;")
+            p["right"]?.takeIf { it != "0" }?.let { css.append("margin-right:${it}pt;") }
+            if (first != 0.0) css.append("text-indent:${num(first)}pt;")
+            val back = p["shd"]?.takeIf { it != "auto" }
+            if (back != null) css.append("background:#$back;" + if (isDark(back) && run["color"] in setOf(null, "auto")) "color:#fff;" else "")
+            for (side in listOf("top", "bottom", "left", "right")) p["b-$side"]?.split('|')?.let { (line, space) -> if (line != "none") css.append("border-$side:$line;padding-$side:${space}pt;") }
+            return css.toString()
+        }
+
         fun paragraph(out: StringBuilder, e: Element, tablePara: Map<String, String>, tableRun: Map<String, String>, sameBefore: Boolean, sameAfter: Boolean) {
             val direct = paraProps(e.child("pPr"))
             val style = style(direct["pStyle"]) ?: style(defaultStyle)
@@ -269,67 +328,65 @@ object WordHtml {
             p = p + direct
             val run = defaultRun + tableRun + style?.run.orEmpty()
 
-            val left = p["left"]?.toDouble() ?: 0.0
+            val css = paraCss(p, run, !(p["ctx"] == "1" && sameBefore), !(p["ctx"] == "1" && sameAfter))
             val first = p["first"]?.toDouble() ?: 0.0
-            val css = StringBuilder(runCss(run, defaultRun))
-            p["jc"]?.takeIf { it != "left" }?.let { css.append("text-align:$it;") }
-            if (!(p["ctx"] == "1" && sameBefore)) p["before"]?.takeIf { it != "0" }?.let { css.append("margin-top:${it}pt;") }
-            if (!(p["ctx"] == "1" && sameAfter)) p["after"]?.takeIf { it != "0" }?.let { css.append("margin-bottom:${it}pt;") }
-            css.append("line-height:${p["line"]?.ifEmpty { null } ?: "1.2"};")
-            if (left != 0.0) css.append("margin-left:${num(left)}pt;")
-            p["right"]?.takeIf { it != "0" }?.let { css.append("margin-right:${it}pt;") }
-            if (first != 0.0) css.append("text-indent:${num(first)}pt;")
-            val back = p["shd"]?.takeIf { it != "auto" }
-            if (back != null) css.append("background:#$back;" + if (isDark(back) && run["color"] in setOf(null, "auto")) "color:#fff;" else "")
-            for (side in listOf("top", "bottom", "left", "right")) p["b-$side"]?.split('|')?.let { (line, space) -> if (line != "none") css.append("border-$side:$line;padding-$side:${space}pt;") }
-
-            val content = StringBuilder()
+            var attributes = data("p", e)
+            var name = ""
+            if (p["keep"] == "1") attributes += " data-k=\"1\""
+            direct["pStyle"]?.takeIf { it in styleElements }?.let { attributes += " data-s=\"${escape(it)}\"" }
             if (mark != null) {
                 val (level, text) = mark
                 val font = level.run.filterKeys { it != "font" }
                 val paraMark = runProps(e.child("pPr")?.child("rPr")).filterKeys { it in setOf("b", "i", "color", "sz") }
                 val markRun = run + (if (level.format == "bullet") emptyMap() else paraMark) + font
                 val width = if (level.suffix == "tab") "min-width:${num(if (first < 0) -first else 18.0)}pt;" else ""
-                content.append("<span class=\"m\" style=\"$width${runCss(markRun - "u", run)}\">${escape(text)}${if (level.suffix == "space") " " else ""}</span>")
+                name = markers.getOrPut(width + runCss(markRun - "u", run)) { "k${markers.size}" }
+                attributes += " data-n=\"${escape(numId.orEmpty())}\" data-l=\"${(direct["ilvl"] ?: p["ilvl"])?.toIntOrNull()?.coerceIn(0, 8) ?: 0}\" data-m=\"${escape(text)}${if (level.suffix == "space") " " else ""}\""
             }
-            val start = content.length
+            // parts of a line that can't be written back piece by piece
+            if (e.children().any { it.tag in setOf("oMath", "oMathPara", "ins", "del", "moveTo", "moveFrom", "sdt", "smartTag", "fldSimple", "customXml") }) attributes += " data-lock=\"1\""
+            val content = StringBuilder()
             inline(content, e, run)
             if (p["pbb"] == "1" && out.isNotEmpty()) out.append("<div class=\"brk\"></div>")
             // a break before the words starts a new page for them; any other ends the page after this paragraph
             val breaks = BREAK in content
-            val early = breaks && content.substring(start).substringBefore(BREAK).replace(Regex("<[^>]*>"), "").isBlank()
+            val early = breaks && content.toString().substringBefore(BREAK).replace(TAGS, "").isBlank()
             val html = content.toString().replace(BREAK, "")
             val tab = p["tab"]
-            if (early) out.append("<div class=\"brk\"></div>")
-            when {
-                html.length == start && breaks && mark == null -> {}
-                tab != null && mark == null && html.count { it == '\t' } == 1 && "<br>" !in html && "<img" !in html -> {
-                    // contents lists: text, dots, page number at the right edge
-                    val at = html.indexOf('\t')
-                    val open = html.lastIndexOf("<span", at).takeIf { it >= 0 && it > html.lastIndexOf("</span>", at) }
-                    val again = open?.let { html.substring(it, html.indexOf('>', it) + 1) }.orEmpty()
-                    val close = if (open == null) "" else "</span>"
-                    out.append("<p class=\"lead\" style=\"$css\"><span>${html.substring(0, at)}$close</span><i class=\"$tab\"></i><span>$again${html.substring(at + 1)}</span></p>")
-                }
-                else -> out.append("<p style=\"$css\">${html.ifEmpty { "&#8203;" }}</p>")
+            if (breaks && mark == null && html.replace(TAGS, "").isEmpty() && "<img" !in html && "data-o" !in html) {
+                out.append("<div class=\"brk\"${data("p", e)}></div>")
+                return
             }
-            if (breaks && !early) out.append("<div class=\"brk\"></div>")
+            if (early) { out.append("<div class=\"brk\" data-k=\"b\"></div>"); attributes += " data-b=\"b\"" } else if (breaks) attributes += " data-b=\"a\""
+            if (tab != null && mark == null && html.count { it == '\t' } == 1 && "<br>" !in html && "<img" !in html) {
+                // contents lists: text, dots, page number at the right edge
+                val at = html.indexOf('\t')
+                val open = html.lastIndexOf("<span", at).takeIf { it >= 0 && it > html.lastIndexOf("</span>", at) }
+                val again = open?.let { html.substring(it, html.indexOf('>', it) + 1) }.orEmpty()
+                val close = if (open == null) "" else "</span>"
+                out.append("<p class=\"lead\" style=\"$css\"$attributes><span>${html.substring(0, at)}$close</span><i class=\"$tab\"></i><span>$again${html.substring(at + 1)}</span></p>")
+            } else out.append("<p ${if (name.isEmpty()) "" else "class=\"$name\" "}style=\"$css\"$attributes>${html.ifEmpty { "<br>" }}</p>")
+            if (breaks && !early) out.append("<div class=\"brk\" data-k=\"a\"></div>")
         }
 
         fun inline(out: StringBuilder, parent: Element, paraRun: Map<String, String>) {
             for (c in parent.children()) when (c.tag) {
                 "r" -> run(out, c, paraRun)
-                "hyperlink", "ins", "moveTo", "smartTag", "fldSimple", "customXml", "sdtContent", "dir", "bdo" -> inline(out, c, paraRun)
+                "hyperlink", "ins", "moveTo", "smartTag", "customXml", "sdtContent", "dir", "bdo" -> inline(out, c, paraRun)
+                "fldSimple" -> { pageField = pageKind(c.at("instr").orEmpty()); inline(out, c, paraRun); pageField = null }
                 "sdt" -> c.child("sdtContent")?.let { inline(out, it, paraRun) }
                 "oMath", "oMathPara" -> out.append("<i>${escape(c.all("t").joinToString("") { it.textContent })}</i>")
             }
         }
+
+        fun pageKind(code: String) = when (code.trim().substringBefore(' ').uppercase()) { "PAGE" -> "pn"; "NUMPAGES" -> "np"; else -> null }
 
         fun run(out: StringBuilder, e: Element, paraRun: Map<String, String>) {
             val own = runProps(e.child("rPr"))
             val props = paraRun + style(own["rStyle"])?.run.orEmpty() + own
             if (props["vanish"] == "1") return
             val html = StringBuilder()
+            var whole = false // can only be kept or removed as one thing
             fun content(parent: Element) {
                 for (c in parent.children()) when (c.tag) {
                     "t" -> html.append(escape(c.textContent))
@@ -338,15 +395,23 @@ object WordHtml {
                     "cr" -> html.append("<br>")
                     "noBreakHyphen" -> html.append('\u2011')
                     "sym" -> c.at("char")?.toIntOrNull(16)?.takeIf { it in 32..0xFFFF }?.let { html.append(escape(symbol(it.toChar(), c.at("font")))) }
-                    "drawing", "pict", "object" -> picture(html, c)
-                    "AlternateContent" -> (c.child("Choice") ?: c.child("Fallback"))?.let(::content)
-                    "footnoteReference", "endnoteReference" -> note(html, c)
+                    "fldChar" -> {
+                        whole = true
+                        when (c.at("fldCharType")) { "begin" -> fieldCode = StringBuilder(); "separate" -> { pageField = pageKind(fieldCode?.toString().orEmpty()); fieldCode = null }; "end" -> { pageField = null; fieldCode = null } }
+                    }
+                    "instrText" -> { whole = true; fieldCode?.append(c.textContent) }
+                    "drawing", "pict", "object" -> { whole = true; picture(html, c) }
+                    "AlternateContent" -> { whole = true; (c.child("Choice") ?: c.child("Fallback"))?.let(::content) }
+                    "footnoteReference", "endnoteReference" -> { whole = true; note(html, c) }
                 }
             }
             content(e)
-            if (html.isEmpty()) return
+            val number = data("r", e)
+            if (html.isEmpty()) { if (whole && number.isNotEmpty()) out.append("<span class=\"z\"$number data-o=\"1\"></span>"); return }
             val css = runCss(props, paraRun)
-            if (css.isEmpty()) out.append(html) else out.append("<span style=\"$css\">").append(html).append("</span>")
+            val kind = pageField?.let { " class=\"$it\"" }.orEmpty()
+            if (css.isEmpty() && number.isEmpty() && kind.isEmpty()) out.append(html)
+            else out.append("<span$kind${if (css.isEmpty()) "" else " style=\"$css\""}$number${if (whole) " data-o=\"1\"" else ""}>").append(html).append("</span>")
         }
 
         fun note(out: StringBuilder, ref: Element) {
@@ -449,7 +514,7 @@ object WordHtml {
             }
             when (props?.child("jc")?.at("val")) { "center" -> css.append("margin-left:auto;margin-right:auto;"); "right", "end" -> css.append("margin-left:auto;") 
                 else -> twips(props?.child("tblInd")?.at("w"))?.let { css.append("margin-left:${num(it)}pt;") } }
-            out.append("<table style=\"$css\">")
+            out.append("<table style=\"$css\"${data("t", t)}>")
             if (total > 0) out.append("<colgroup>").append(grid.joinToString("") { "<col style=\"width:${num(it)}pt\">" }).append("</colgroup>")
             table.forEachIndexed { r, cells ->
                 val rowPr = rows[r].child("trPr")
@@ -498,7 +563,7 @@ object WordHtml {
                     fill?.takeIf { it != "auto" }?.let { td.append("background:#$it;" + if (isDark(it)) "color:#fff;" else "") }
                     when (own?.child("vAlign")?.at("val")) { "center" -> td.append("vertical-align:middle;"); "bottom" -> td.append("vertical-align:bottom;") }
                     if (own?.child("textDirection")?.at("val") in setOf("btLr", "tbRl")) td.append("writing-mode:vertical-rl;")
-                    out.append("<td style=\"$td\"")
+                    out.append("<td style=\"$td\"${data("c", c.e)}")
                     if (c.span > 1) out.append(" colspan=\"${c.span}\"")
                     if (c.down > 1) out.append(" rowspan=\"${c.down}\"")
                     out.append('>').append(blocks(c.e, para, run)).append("</td>")
@@ -511,6 +576,12 @@ object WordHtml {
 
     private fun twips(value: String?): Double? = value?.toDoubleOrNull()?.div(20)?.coerceIn(-2000.0, 4000.0)
 
+    private val TAGS = Regex("<[^>]*>")
+    private const val EDITOR_CSS = ".z{display:none}#paper{position:relative;margin:8px auto;background:#fff;color:#000;box-sizing:border-box;overflow-wrap:break-word}#flow{display:flow-root;position:relative}" +
+        "#floats{height:0}.fp{float:left;clear:both;width:0}.fg{float:left;clear:both;width:100%;position:relative}.cover{position:absolute;left:0;right:0;background:#fff;z-index:2;pointer-events:none}.strip{position:absolute;left:0;right:0;background:#525659;height:12px}p[data-k],p[data-n]{padding-top:var(--push,0)}" +
+        ".hf{position:absolute;z-index:3;pointer-events:none;color:#555;overflow:hidden}.tw{position:relative}.tw>table{position:absolute;left:0}.tw>table.mid{right:0}tr.gap>td{border:0!important;padding:0!important;background:none!important}" +
+        ".brk{position:relative;background:none;margin:0;height:0;overflow:hidden;-webkit-user-select:none;user-select:none}#doc{outline:none}#doc.on{-webkit-user-modify:read-write}#doc.on .brk::after{content:'Page break';position:absolute;top:1px;left:0;right:0;text-align:center;font:10px sans-serif;color:#888;border-top:1px dashed #aaa}" +
+        "#doc.on [data-lock]{background:#f3f4f6}.kb::before{content:'\u2022';display:inline-block;text-indent:0;min-width:18pt}.kn::before{min-width:18pt}"
     private const val BREAK = "\u0001"
     private val YES = setOf("1", "true", "on")
     private val NO = setOf("0", "false", "off", "none")

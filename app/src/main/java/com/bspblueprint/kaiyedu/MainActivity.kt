@@ -115,6 +115,8 @@ class MainActivity : ComponentActivity() {
                 var startWithCompress by remember { mutableStateOf(false) }
                 var message by remember { mutableStateOf<String?>(null) }
                 var busy by remember { mutableStateOf<String?>(null) }
+                var opened by remember { mutableIntStateOf(0) } // counts the opened files
+                var untouched by remember { mutableStateOf<File?>(null) } // a new document nothing was saved in yet
                 var startInPdfEdit by remember { mutableStateOf(false) }
                 // earlier and later versions of the PDF being edited, newest last
                 var undoCopies by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -220,6 +222,7 @@ class MainActivity : ComponentActivity() {
                     showPages(if (isPdf) PdfPages.open(item.file) else null)
                     activeOffice = office
                     if (plain) message = "The formatting of this file could not be read, so only its text is shown."
+                    opened++
                     activeDoc = item
                     activeTitle = item.name
                     activeText = text
@@ -298,6 +301,7 @@ class MainActivity : ComponentActivity() {
                             repository.refreshDocuments()
                             openItem(repository.itemFor(pdfFile))
                             activeText = ocrEngine.extractEditableTextFromMultiple(uris)
+                            opened++
                             startInEdit = activeText.isNotBlank()
                             message = if (activeText.isBlank()) "Scan saved. No English or Latin-script text was found in it." else "Scan saved. This is the text read from it."
                         }
@@ -335,21 +339,11 @@ class MainActivity : ComponentActivity() {
                                 }
                         }
                         "img_to_pdf" -> pickImagesLauncher.launch("image/*")
-                        "new_pdf" -> {
-                            showPages(null)
-                            activeOffice = emptyList()
-                            activeDoc = null
-                            activeTitle = "New document"
-                            activeText = ""
-                            activeIsPdf = false
-                            forgetHistory()
-                            message = null
-                            startInEdit = true
-                            startInPdfEdit = false
-                            startWithSign = false
-                            startWithTranslate = false
-                            startWithTts = false
-                            startWithCompress = false
+                        "new_doc" -> work("Opening…") {
+                            val file = repository.newFile("Document_${stamp()}.docx")
+                            withContext(Dispatchers.IO) { WordBlank.write(file) }
+                            openItem(repository.itemFor(file), "edit_convert")
+                            untouched = file
                         }
                         "edit_pdf", "sign_pdf", "edit_convert", "translate_doc", "listen_doc", "compress_pdf", "open_office" -> {
                             launchDocumentPicker(toolId)
@@ -361,7 +355,7 @@ class MainActivity : ComponentActivity() {
                 if (activeTitle != null) {
                     // A new screen for each opened file, so nothing is left over from the last one.
                     // The pages are not part of the key: a stamped page refreshes in place.
-                    key(activeTitle, activeText) {
+                    key(opened) {
                     DocumentWorkspaceScreen(
                         fileName = activeTitle!!,
                         translateTo = settings.translateTo,
@@ -369,6 +363,18 @@ class MainActivity : ComponentActivity() {
                         initialContent = activeText,
                         pages = activePages,
                         office = activeOffice,
+                        wordFile = activeDoc?.file?.takeIf { it.extension.equals("docx", true) },
+                        onWordSaved = {
+                            untouched = null
+                            val item = activeDoc
+                            if (item != null) scope.launch {
+                                // the PDF, listening and translating use what was just saved
+                                val look = runCatching { officeEngine.formatted(item.file) }.getOrNull()
+                                val words = runCatching { officeEngine.readOfficeDocument(item.file) }.getOrNull()
+                                if (activeDoc == item) { look?.let { activeOffice = it }; words?.let { activeText = it } }
+                                repository.refreshDocuments()
+                            }
+                        },
                         onMakePdf = { sign ->
                             val source = activeDoc?.file
                             if (source != null) work("Making the PDF…") {
@@ -433,6 +439,9 @@ class MainActivity : ComponentActivity() {
                         onBack = {
                             // opened from another app: go back to it
                             if (backToOtherApp) finish()
+                            untouched?.delete()
+                            untouched = null
+                            repository.refreshDocuments()
                             activeTitle = null
                             activeDoc = null
                             forgetHistory()

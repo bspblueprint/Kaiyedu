@@ -19,7 +19,9 @@ class OfficePage(
     val width: Float,
     val height: Float,
     /** top, right, bottom, left */
-    val margins: List<Float>
+    val margins: List<Float>,
+    /** The same document as separate pages that can be edited. It is given the script from assets/word-page.js. */
+    val editor: ((script: String) -> String)? = null
 )
 
 /** The zip file that a .docx or .xlsx is, and its XML parts. */

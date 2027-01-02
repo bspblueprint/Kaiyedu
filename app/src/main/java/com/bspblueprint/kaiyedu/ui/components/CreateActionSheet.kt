@@ -27,7 +27,7 @@ fun CreateActionBottomSheet(
     onToolSelected: (String) -> Unit
 ) {
     val officeAndSmart = listOf(
-        QuickToolItem("new_pdf", "Write PDF", "Text to PDF", Color(0xFFDC2626), Icons.Rounded.PictureAsPdf),
+        QuickToolItem("new_doc", "New document", "Write like in Word", Color(0xFF2563EB), Icons.Rounded.EditNote),
         QuickToolItem("scan_ocr", "Scan Text", "OCR camera", Color(0xFF7C3AED), Icons.Rounded.DocumentScanner),
         QuickToolItem("listen_doc", "Listen", "Audio TTS", Color(0xFF0891B2), Icons.Rounded.Headphones),
         QuickToolItem("translate_doc", "Translate", "12+ langs", Color(0xFF0D9488), Icons.Rounded.Translate),

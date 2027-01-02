@@ -3,7 +3,9 @@ package com.bspblueprint.kaiyedu
 import com.bspblueprint.kaiyedu.engine.CellFormat
 import com.bspblueprint.kaiyedu.engine.CsvTable
 import com.bspblueprint.kaiyedu.engine.OfficeText
+import com.bspblueprint.kaiyedu.engine.WordBlank
 import com.bspblueprint.kaiyedu.engine.WordHtml
+import com.bspblueprint.kaiyedu.engine.WordSaver
 import com.bspblueprint.kaiyedu.engine.PageGeometry
 import com.bspblueprint.kaiyedu.engine.PageGeometry.PageBox
 import com.bspblueprint.kaiyedu.engine.SpeechText
@@ -104,5 +106,26 @@ class EngineTest {
         assertEquals("₹", CsvTable.decode("\uFEFF₹".toByteArray()))
         val html = CsvTable.convert("t", "a,<script>\n1,-2.50".toByteArray()).html
         assertTrue("&lt;script&gt;" in html && "<td class=\"n\">-2.50" in html)
+    }
+
+    @Test fun changesGoBackIntoTheWordFile() {
+        val text = """<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Old words</w:t></w:r></w:p>"""
+        val file = office("docx", "word/document.xml" to """<w:document xmlns:w="w"><w:body>$text<w:p><w:r><w:t>Same</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>Gone</w:t></w:r></w:p></w:body></w:document>""", "word/extra.xml" to "<keep/>", "word/_rels/document.xml.rels" to "<Relationships/>", "[Content_Types].xml" to "<Types/>")
+        val out = File.createTempFile("test", ".docx").apply { deleteOnExit() }
+        WordSaver.save(file, """<s><c><p i="0"><r i="0">New &lt;words&gt; தமிழ்</r><r i="0" b="0" it="1" z="20" c="DC2626"> plain</r></p><p i="0" a="center" n="new-b1"><r>Added</r></p><p i="1" same="1"></p>
+            <t i="0"><c i="0"><p i="2"><r i="2">Cell 2</r></p></c></t></c></s>""".replace("\n", ""), out)
+        assertEquals("New <words> தமிழ் plain\nAdded\nSame\nCell 2", OfficeText.read(out).lines().joinToString("\n") { it.removePrefix("• ").removePrefix("•\t") })
+        val xml = java.util.zip.ZipFile(out).use { zip -> assertTrue(zip.getEntry("word/extra.xml") != null); zip.getInputStream(zip.getEntry("word/document.xml")).readBytes().decodeToString() }
+        assertTrue(xml, """<w:rPr><w:b w:val="0"/><w:bCs w:val="0"/><w:i w:val="1"/><w:iCs w:val="1"/><w:color w:val="DC2626"/><w:sz w:val="40"/><w:szCs w:val="40"/></w:rPr>""" in xml)
+        assertTrue(xml, """<w:jc w:val="center"/>""" in xml && """<w:t>Same</w:t>""" in xml)
+    }
+
+    @Test fun aNewDocumentHasPagesAndStyles() {
+        val file = File.createTempFile("test", ".docx").apply { deleteOnExit() }
+        WordBlank.write(file)
+        val page = WordHtml.convert(file).editor!!("SCRIPT")
+        assertTrue(listOf("Normal", "Title", "Heading 1", "Heading 2", "Heading 3").all { "name:\"$it\"" in page })
+        assertTrue("data-p=\"0\"" in page && "SCRIPT" in page)
     }
 }

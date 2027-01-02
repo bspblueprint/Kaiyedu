@@ -5,7 +5,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -159,6 +163,66 @@ class OnPhoneTest {
         assertTrue(copy.exists() && copy.readText() == csv.readText())
         Thread.sleep(2000) // the table is drawn; a crash here fails the run
         assertTrue(!screen.isFinishing)
+        screen.finish()
+    }
+
+    // ---- a person editing a Word document ----
+
+    private val phone = InstrumentationRegistry.getInstrumentation()
+
+    private fun find(node: AccessibilityNodeInfo?, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (node == null || match(node)) return node
+        for (i in 0 until node.childCount) find(node.getChild(i), match)?.let { return it }
+        return null
+    }
+
+    private fun wait(what: String, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        repeat(60) {
+            find(phone.uiAutomation.rootInActiveWindow, match)?.let { return it }
+            Thread.sleep(500)
+        }
+        throw AssertionError("not on the screen: $what")
+    }
+
+    private fun tap(x: Float, y: Float) {
+        val at = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) phone.sendPointerSync(MotionEvent.obtain(at, SystemClock.uptimeMillis(), action, x, y, 0))
+    }
+
+    private fun press(name: String) {
+        val place = Rect().also { wait(name) { n -> n.text?.toString() == name || n.contentDescription?.toString() == name }.getBoundsInScreen(it) }
+        tap(place.exactCenterX(), place.exactCenterY())
+        Thread.sleep(800)
+    }
+
+    @Test fun aWordDocumentIsEditedOnItsPages() {
+        val name = "edit_${System.nanoTime()}.docx"
+        val word = file(name)
+        ZipOutputStream(word.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            val body = (1..60).joinToString("") { "<w:p><w:r><w:rPr><w:sz w:val=\"44\"/></w:rPr><w:t>Line $it of the report</w:t></w:r></w:p>" }
+            zip.write("<w:document xmlns:w=\"w\"><w:body>$body</w:body></w:document>".toByteArray())
+            zip.closeEntry()
+        }
+        val open = Intent(Intent.ACTION_VIEW).setDataAndType(shared(word), "application/vnd.openxmlformats-officedocument.wordprocessingml.document").setClass(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val screen = phone.startActivitySync(open)
+        val count = wait("the page count") { it.text?.matches(Regex("1 of \\d+")) == true }.text.toString()
+        assertTrue(count, count.substringAfter("of ").toInt() in 2..6)
+        press("Edit")
+        // the paper begins an inch below its edge: this is on the first line
+        val paper = Rect().also { wait("the page") { n -> n.className == "android.webkit.WebView" }.getBoundsInScreen(it) }
+        tap(paper.left + paper.width() * 0.3f, paper.top + paper.width() * 0.145f)
+        Thread.sleep(1500)
+        press("Bold")
+        phone.sendStringSync("Typed here")
+        Thread.sleep(1000)
+        press("Save")
+        wait("the saved message") { it.text?.toString() == "Saved." }
+        val copy = File(context.filesDir, "documents/$name")
+        val xml = java.util.zip.ZipFile(copy).use { it.getInputStream(it.getEntry("word/document.xml")).readBytes().decodeToString() }
+        assertTrue(xml.take(900), Regex("<w:b w:val=\"1\"/>(?:(?!</w:r>).)*Typed here").containsMatchIn(xml))
+        assertTrue("Line 60 of the report" in xml)
         screen.finish()
     }
 }

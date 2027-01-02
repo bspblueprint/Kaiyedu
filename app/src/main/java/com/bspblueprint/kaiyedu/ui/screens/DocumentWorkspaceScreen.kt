@@ -40,6 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
 import com.bspblueprint.kaiyedu.domain.model.SupportedLanguage
 import com.bspblueprint.kaiyedu.engine.DocumentTranslator
@@ -51,6 +54,7 @@ import com.bspblueprint.kaiyedu.engine.SpeechText
 import com.bspblueprint.kaiyedu.engine.Stamp
 import com.bspblueprint.kaiyedu.engine.TextBlock
 import com.bspblueprint.kaiyedu.engine.TextChange
+import com.bspblueprint.kaiyedu.engine.WordPage
 import com.bspblueprint.kaiyedu.ui.components.EditTextDialog
 import com.bspblueprint.kaiyedu.ui.components.EditTool
 import com.bspblueprint.kaiyedu.ui.components.FormatDialog
@@ -58,6 +62,7 @@ import com.bspblueprint.kaiyedu.ui.components.PageAction
 import com.bspblueprint.kaiyedu.ui.components.PageTools
 import com.bspblueprint.kaiyedu.ui.components.PdfEditBar
 import com.bspblueprint.kaiyedu.ui.components.SignaturePadDialog
+import com.bspblueprint.kaiyedu.ui.components.WordEditBar
 import com.bspblueprint.kaiyedu.ui.theme.CobaltBlue
 import com.bspblueprint.kaiyedu.ui.theme.ObsidianBg
 import com.bspblueprint.kaiyedu.ui.theme.SurfaceDark
@@ -65,6 +70,7 @@ import com.bspblueprint.kaiyedu.ui.theme.TextSecondary
 import com.google.mlkit.nl.translate.TranslateLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,6 +81,8 @@ fun DocumentWorkspaceScreen(
     initialContent: String,
     pages: PdfPages?,
     office: List<OfficePage>,
+    wordFile: File?,
+    onWordSaved: () -> Unit,
     onMakePdf: (sign: Boolean) -> Unit,
     message: String?,
     onMessage: (String?) -> Unit,
@@ -101,8 +109,12 @@ fun DocumentWorkspaceScreen(
     onBack: () -> Unit
 ) {
     var documentText by remember(initialContent) { mutableStateOf(initialContent) }
-    var isEditing by remember { mutableStateOf(startInEditMode) }
-    var showVisualPdfPages by remember { mutableStateOf((pages != null || office.isNotEmpty()) && !startInEditMode) }
+    val context = LocalContext.current
+    // a Word document is shown as real pages and edited on them
+    val word = remember { wordFile?.let { f -> office.firstOrNull()?.takeIf { it.editor != null }?.let { page -> runCatching { WordPage(context, f, page) }.getOrNull() } } }
+    var wordEdit by remember { mutableStateOf(word != null && startInEditMode) }
+    var isEditing by remember { mutableStateOf(startInEditMode && word == null) }
+    var showVisualPdfPages by remember { mutableStateOf((pages != null || office.isNotEmpty()) && !isEditing) }
     var sheet by remember { mutableIntStateOf(0) }
     var placing by remember { mutableStateOf<Stamp?>(null) } // waiting for a tap on the page
     var showAddText by remember { mutableStateOf(false) }
@@ -113,7 +125,6 @@ fun DocumentWorkspaceScreen(
     var showEditText by remember { mutableStateOf(false) }
     var showFormat by remember { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(1f) }
-    val context = LocalContext.current
     var askLeave by remember { mutableStateOf(false) }
     var textLanguage by remember { mutableStateOf<String?>(null) }
     val onOffice = office.isNotEmpty() && showVisualPdfPages && !isEditing
@@ -145,8 +156,30 @@ fun DocumentWorkspaceScreen(
     fun copyText(text: String) =
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("text", text))
 
-    fun leave() { if (placing != null) placing = null else if (moving != null) moving = null else if (selected != null) selected = null else if (pdfEdit) pdfEdit = false else if (documentText != savedText) askLeave = true else onBack() }
+    fun leave() { if (placing != null) placing = null else if (moving != null) moving = null else if (selected != null) selected = null else if (pdfEdit) pdfEdit = false else if (wordEdit && word?.changed == true) askLeave = true else if (wordEdit) { wordEdit = false; word?.edit(false) } else if (documentText != savedText) askLeave = true else onBack() }
     BackHandler { leave() }
+
+    fun saveWord(then: () -> Unit) {
+        val page = word ?: return
+        page.save { problem ->
+            if (problem != null) onMessage(problem) else {
+                wordEdit = false
+                page.edit(false)
+                onWordSaved()
+                then()
+            }
+        }
+    }
+    if (word != null) {
+        LaunchedEffect(word.ready) { if (word.ready && wordEdit) word.edit(true) }
+        LaunchedEffect(word.failed) { if (word.failed) { wordEdit = false; showVisualPdfPages = false; onMessage("This document is too big to show as pages, so only its text is shown.") } }
+        val owner = LocalLifecycleOwner.current
+        DisposableEffect(owner) {
+            val watch = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) word.saveQuietly() }
+            owner.lifecycle.addObserver(watch)
+            onDispose { owner.lifecycle.removeObserver(watch); word.close() }
+        }
+    }
 
     LaunchedEffect(voiceProblem) {
         voiceProblem?.let { onMessage(it); ttsManager.clearProblem() }
@@ -181,6 +214,13 @@ fun DocumentWorkspaceScreen(
                     }
                 },
                 actions = {
+                    if (wordEdit && word != null) {
+                        val look = word.look
+                        IconButton(onClick = { word.run("undo") }, enabled = look.undo) { Icon(Icons.Rounded.Undo, contentDescription = "Undo", tint = if (look.undo) Color.White else Color(0xFF4B5563)) }
+                        IconButton(onClick = { word.run("redo") }, enabled = look.redo) { Icon(Icons.Rounded.Redo, contentDescription = "Redo", tint = if (look.redo) Color.White else Color(0xFF4B5563)) }
+                        TextButton(onClick = { if (word.changed) saveWord { onMessage("Saved.") } else leave() }) { Text(if (word.changed) "Save" else "Done", color = Color(0xFF34D399), fontWeight = FontWeight.Bold) }
+                        return@TopAppBar
+                    }
                     if (pdfEdit) {
                         IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.Rounded.Undo, contentDescription = "Undo", tint = if (canUndo) Color.White else Color(0xFF4B5563)) }
                         IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.Rounded.Redo, contentDescription = "Redo", tint = if (canRedo) Color.White else Color(0xFF4B5563)) }
@@ -248,6 +288,11 @@ fun DocumentWorkspaceScreen(
                     }
                 }
 
+                if (wordEdit && word != null) {
+                    WordEditBar(word)
+                    return@Column
+                }
+
                 if (pdfEdit) {
                     val now = selected
                     PdfEditBar(
@@ -278,7 +323,7 @@ fun DocumentWorkspaceScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { if (onPages) pdfEdit = true else { isEditing = !isEditing; showVisualPdfPages = false } },
+                        onClick = { if (onPages) pdfEdit = true else if (word != null && !word.failed) { ttsManager.stop(); showVisualPdfPages = true; wordEdit = true; word.edit(true) } else { isEditing = !isEditing; showVisualPdfPages = false } },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
@@ -287,7 +332,7 @@ fun DocumentWorkspaceScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text(if (onPages) "Edit PDF" else if (isEditing) "Preview" else "Edit text", fontSize = 12.sp)
+                        Text(if (onPages) "Edit PDF" else if (word != null && !word.failed) "Edit" else if (isEditing) "Preview" else "Edit text", fontSize = 12.sp)
                     }
 
                     OutlinedButton(
@@ -350,13 +395,13 @@ fun DocumentWorkspaceScreen(
                 }
             }
 
-            if (office.isNotEmpty() && !isEditing) {
+            if (office.isNotEmpty() && !isEditing && !wordEdit) {
                 LazyRow(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(office.size) { i ->
                         FilterChip(
                             selected = showVisualPdfPages && sheet == i,
                             onClick = { showVisualPdfPages = true; sheet = i },
-                            label = { Text(if (fileName.endsWith(".docx", true)) "Document" else office[i].name) }
+                            label = { Text(if (word != null) "Pages" else office[i].name) }
                         )
                     }
                     item { FilterChip(selected = !showVisualPdfPages, onClick = { showVisualPdfPages = false }, label = { Text("Text only") }) }
@@ -382,6 +427,14 @@ fun DocumentWorkspaceScreen(
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // stays in place behind the text view, so that it keeps its spot and its edits
+                if (word != null && !word.failed) {
+                    AndroidView(factory = { word.view }, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)))
+                    if (word.place.isNotEmpty()) Text(
+                        word.place, color = Color.White, fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xB3000000)).padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
                 when {
                     isTranslating -> {
                         Column(
@@ -400,10 +453,12 @@ fun DocumentWorkspaceScreen(
                             value = documentText,
                             onValueChange = { documentText = it },
                             modifier = Modifier.fillMaxSize(),
-                            textStyle = LocalTextStyle.current.copy(color = Color.White, lineHeight = 22.sp),
-                            label = { Text("Text of the document") }
+                            textStyle = LocalTextStyle.current.copy(color = Color(0xFF111827), lineHeight = 22.sp),
+                            colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.White, unfocusedContainerColor = Color.White, cursorColor = CobaltBlue)
                         )
                     }
+
+                    onOffice && word != null -> {}
 
                     onOffice -> key(sheet) { OfficeView(office[sheet.coerceIn(office.indices)]) }
 
@@ -443,13 +498,13 @@ fun DocumentWorkspaceScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(SurfaceDark)
+                                .background(Color.White)
                                 .padding(16.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
                             Text(
                                 text = documentText.ifBlank { "No text found. If these are scanned pages, use Scan to Text." },
-                                color = Color(0xFFE5E7EB),
+                                color = Color(0xFF111827),
                                 fontSize = 14.sp,
                                 lineHeight = 22.sp
                             )
@@ -518,10 +573,15 @@ fun DocumentWorkspaceScreen(
         AlertDialog(
             onDismissRequest = { askLeave = false },
             containerColor = SurfaceDark,
-            title = { Text("Leave without saving?", color = Color.White) },
-            text = { Text("Your text changes are not saved as a PDF yet.", color = TextSecondary) },
-            confirmButton = { TextButton(onClick = { askLeave = false; onBack() }) { Text("Leave") } },
-            dismissButton = { TextButton(onClick = { askLeave = false }) { Text("Keep editing") } }
+            title = { Text(if (wordEdit) "Save your changes?" else "Leave without saving?", color = Color.White) },
+            text = { Text(if (wordEdit) "Saving changes the Word file in Kaiyedu." else "Your text changes are not saved as a PDF yet.", color = TextSecondary) },
+            confirmButton = { TextButton(onClick = { askLeave = false; if (wordEdit) saveWord { onBack() } else onBack() }) { Text(if (wordEdit) "Save" else "Leave") } },
+            dismissButton = {
+                Row {
+                    if (wordEdit) TextButton(onClick = { askLeave = false; word?.discard(); onBack() }) { Text("Don't save") }
+                    TextButton(onClick = { askLeave = false }) { Text("Keep editing") }
+                }
+            }
         )
     }
 
