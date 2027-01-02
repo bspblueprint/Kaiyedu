@@ -1,6 +1,7 @@
 package com.bspblueprint.kaiyedu
 
 import com.bspblueprint.kaiyedu.engine.CellFormat
+import com.bspblueprint.kaiyedu.engine.CsvTable
 import com.bspblueprint.kaiyedu.engine.OfficeText
 import com.bspblueprint.kaiyedu.engine.WordHtml
 import com.bspblueprint.kaiyedu.engine.PageGeometry
@@ -93,5 +94,15 @@ class EngineTest {
         assertEquals("One class Two", order("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r>$page<w:t>Two</w:t></w:r></w:p>"))
         assertEquals("One class Two", order("<w:p><w:r><w:t>One</w:t>$page</w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"))
         assertEquals("One class Two", order("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r>$page</w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"))
+    }
+
+    @Test fun csvIsReadRight() {
+        assertEquals(listOf(listOf("Name", "Note"), listOf("A, B", "say \"hi\"\nthere"), listOf("தமிழ்", "")), CsvTable.rows("Name,Note\r\n\"A, B\",\"say \"\"hi\"\"\nthere\"\r\nதமிழ்,\r\n"))
+        assertEquals(listOf("1,5", "2"), CsvTable.rows("a;b\n1,5;2")[1])
+        assertEquals(listOf("x", "y"), CsvTable.rows("sep=|\nx|y")[0])
+        assertEquals("é", CsvTable.decode(byteArrayOf(0xE9.toByte())))
+        assertEquals("₹", CsvTable.decode("\uFEFF₹".toByteArray()))
+        val html = CsvTable.convert("t", "a,<script>\n1,-2.50".toByteArray()).html
+        assertTrue("&lt;script&gt;" in html && "<td class=\"n\">-2.50" in html)
     }
 }

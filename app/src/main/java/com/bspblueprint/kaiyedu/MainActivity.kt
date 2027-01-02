@@ -1,6 +1,8 @@
 package com.bspblueprint.kaiyedu
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
 import android.widget.Toast
@@ -50,6 +52,25 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
 
     private var voice: DocumentTtsManager? = null
+    private var incoming: Uri? = null
+    private var backToOtherApp = false
+    private var repository: DocumentRepository? = null
+
+    override fun onResume() {
+        super.onResume()
+        repository?.refreshDocuments() // another window of the app may have added files
+    }
+
+    /** Only files that the other app really hands over; a plain path could point at this app's own private files. */
+    private fun fileFrom(intent: Intent): Uri? {
+        @Suppress("DEPRECATION")
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            else -> null
+        }
+        return uri?.takeIf { it.scheme == "content" }
+    }
 
     override fun onDestroy() {
         voice?.shutdown()
@@ -60,7 +81,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
 
-        val repository = DocumentRepository(this)
+        // not again when Android rebuilds the screen or the app is picked from the recent apps
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) incoming = fileFrom(intent)
+
+        val repository = DocumentRepository(this).also { this.repository = it }
         val pdfEngine = PdfProcessorEngine(this)
         val officeEngine = OfficeParserEngine()
         val ocrEngine = OcrScannerEngine(this)
@@ -211,6 +235,21 @@ class MainActivity : ComponentActivity() {
 
                 fun openDocumentItem(item: DocumentItem) = work("Opening…") { openItem(item) }
 
+                // A file that another app asked Kaiyedu to open, or shared with it
+                LaunchedEffect(Unit) {
+                    val uri = incoming ?: return@LaunchedEffect
+                    incoming = null
+                    work("Opening…") {
+                        val item = try {
+                            repository.importFromUri(uri, intent.type)
+                        } catch (e: SecurityException) {
+                            null
+                        } ?: throw IOException("The other app did not give access to this file.")
+                        openItem(item)
+                        backToOtherApp = true
+                    }
+                }
+
                 // Storage Access Framework (SAF) File Picker for PDF, Word, Excel, PowerPoint, Text
                 val openDocLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.OpenDocument()
@@ -277,7 +316,9 @@ class MainActivity : ComponentActivity() {
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                            "text/plain"
+                            "text/*",
+                            "application/csv",
+                            "application/vnd.ms-excel"
                         )
                     )
                 }
@@ -390,6 +431,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onBack = {
+                            // opened from another app: go back to it
+                            if (backToOtherApp) finish()
                             activeTitle = null
                             activeDoc = null
                             forgetHistory()

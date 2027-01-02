@@ -9,6 +9,7 @@ enum class DocType(val badge: String, val accentColor: Color) {
     PDF("PDF", Color(0xFFDC2626)),
     WORD("DOCX", Color(0xFF2563EB)),
     EXCEL("XLSX", Color(0xFF16A34A)),
+    CSV("CSV", Color(0xFF0D9488)),
     POWERPOINT("PPTX", Color(0xFFEA580C)),
     TEXT("TXT", Color(0xFF6B7280));
 
@@ -17,6 +18,7 @@ enum class DocType(val badge: String, val accentColor: Color) {
             "pdf" -> PDF
             "doc", "docx" -> WORD
             "xls", "xlsx" -> EXCEL
+            "csv", "tsv" -> CSV
             "ppt", "pptx" -> POWERPOINT
             else -> TEXT
         }

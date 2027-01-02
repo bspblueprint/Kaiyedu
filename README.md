@@ -3,7 +3,7 @@
 An Android app for PDF and Office files. Files stay on the phone. Kotlin, Jetpack Compose, PdfBox-Android and Google ML Kit. Android 9 or newer.
 
 ## What it does
-- **Open** PDF, .docx, .xlsx, .pptx and text files. Word and Excel files show their own formatting: styles, lists, tables, colours, number formats and pictures in Word. PowerPoint is shown as text.
+- **Open** PDF, .docx, .xlsx, .pptx, .csv and text files, also from "Open with" and "Share" in other apps. Word and Excel files show their own formatting: styles, lists, tables, colours, number formats and pictures in Word. PowerPoint is shown as text.
 - **Save** Word and Excel files as PDF with that formatting.
 - **Sign a PDF**: draw once, then tap the spot on the page. The page keeps everything it had.
 - **Edit a PDF**: each block of text has a dashed box. Tap it to edit, copy, cut, resize, format, move or delete it. Insert text and pictures; turn, move and delete pages; undo and redo. The opened file is never changed.

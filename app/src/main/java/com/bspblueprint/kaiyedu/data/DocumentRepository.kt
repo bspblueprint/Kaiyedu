@@ -55,17 +55,26 @@ class DocumentRepository(private val context: Context) {
             .map(::itemFor)
     }
 
-    suspend fun importFromUri(uri: Uri): DocumentItem? = withContext(Dispatchers.IO) {
+    /** Copies a file into the app. [type] is what the other app called it, for files without an ending in their name. */
+    suspend fun importFromUri(uri: Uri, type: String? = null): DocumentItem? = withContext(Dispatchers.IO) {
         var displayName = queryFileName(uri) ?: "Imported_${System.currentTimeMillis()}"
-        if (!displayName.contains('.')) {
-            MimeTypeMap.getSingleton().getExtensionFromMimeType(context.contentResolver.getType(uri))?.let { displayName += ".$it" }
+        if (displayName.substringAfterLast('.', "").lowercase() !in KNOWN) {
+            val known = listOf(runCatching { context.contentResolver.getType(uri) }.getOrNull(), type)
+                .firstNotNullOfOrNull { t -> (if (t != null && "csv" in t) "csv" else MimeTypeMap.getSingleton().getExtensionFromMimeType(t))?.takeIf { it in KNOWN } }
+            if (known != null && !(known == "txt" && '.' in displayName)) displayName += ".$known"
         }
-        val destFile = newFile(displayName)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output)
-            }
-        } ?: return@withContext null
+        val temp = File.createTempFile("import", null, context.cacheDir)
+        val destFile: File
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(temp).use { output -> input.copyTo(output) }
+            } ?: return@withContext null
+            // opening the same file again must not fill the list with copies
+            val same = File(workspaceDir, sanitizeFileName(displayName)).takeIf { it.isFile && it.length() == temp.length() && sameContent(it, temp) }
+            destFile = same ?: newFile(displayName).also { temp.copyTo(it) }
+        } finally {
+            temp.delete()
+        }
 
         refreshDocuments()
         itemFor(destFile)
@@ -112,6 +121,17 @@ class DocumentRepository(private val context: Context) {
         context.startActivity(Intent.createChooser(shareIntent, "Share ${item.name}").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         })
+    }
+
+    private fun sameContent(a: File, b: File): Boolean = a.inputStream().buffered().use { x ->
+        b.inputStream().buffered().use { y ->
+            while (true) { val n = x.read(); if (n != y.read()) return@use false; if (n < 0) return@use true }
+            @Suppress("UNREACHABLE_CODE") false
+        }
+    }
+
+    private companion object {
+        val KNOWN = setOf("pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "log", "doc", "xls", "ppt")
     }
 
     private fun queryFileName(uri: Uri): String? {

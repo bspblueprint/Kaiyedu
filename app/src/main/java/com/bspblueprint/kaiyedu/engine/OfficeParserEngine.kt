@@ -12,6 +12,7 @@ class OfficeParserEngine {
         when (file.extension.lowercase()) {
             "docx" -> listOf(WordHtml.convert(file))
             "xlsx" -> SheetHtml.convert(file)
+            "csv", "tsv" -> listOf(CsvTable.convert("Table", file.readBytes()))
             else -> emptyList()
         }
     }
@@ -21,7 +22,8 @@ class OfficeParserEngine {
         when (file.extension.lowercase()) {
             "docx", "xlsx", "pptx" -> OfficeText.read(file)
             "doc", "xls", "ppt" -> throw IOException("This is the old Office format. Save it as .docx, .xlsx or .pptx first.")
-            else -> file.readText()
+            "csv", "tsv" -> CsvTable.rows(CsvTable.decode(file.readBytes())).joinToString("\n") { row -> row.joinToString("  |  ") { it.replace(Regex("\\s*\n\\s*"), " ") } }
+            else -> CsvTable.decode(file.readBytes())
         }
     }
 }

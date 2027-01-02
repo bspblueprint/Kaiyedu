@@ -1,9 +1,12 @@
 package com.bspblueprint.kaiyedu
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bspblueprint.kaiyedu.domain.model.CompressionLevel
@@ -131,5 +134,31 @@ class OnPhoneTest {
         engine.turnPage(less, turned, 0)
         val page = PdfPages.open(turned).render(0)!!
         assertTrue(page.width > page.height)
+    }
+
+    private fun shared(file: File) = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+
+    @Test fun otherAppsOfferKaiyeduForItsFiles() {
+        val office = "application/vnd.openxmlformats-officedocument."
+        for (type in listOf("application/pdf", office + "wordprocessingml.document", office + "spreadsheetml.sheet", office + "presentationml.presentation", "text/csv", "text/comma-separated-values", "text/plain")) {
+            for (intent in listOf(Intent(Intent.ACTION_VIEW).setDataAndType(shared(File(context.cacheDir, "x")), type), Intent(Intent.ACTION_SEND).setType(type))) {
+                val found = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo.packageName }
+                assertTrue("${intent.action} $type: $found", context.packageName in found)
+            }
+        }
+    }
+
+    @Test fun aFileFromAnotherAppIsOpened() {
+        val name = "sent_${System.nanoTime()}.csv"
+        val csv = file(name).apply { writeText("Name,Amount\nமுருகன்,₹500\n") }
+        val open = Intent(Intent.ACTION_VIEW).setDataAndType(shared(csv), "text/csv").setClass(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val screen = InstrumentationRegistry.getInstrumentation().startActivitySync(open)
+        val copy = File(context.filesDir, "documents/$name")
+        for (i in 1..100) { if (copy.exists()) break; Thread.sleep(200) }
+        assertTrue(copy.exists() && copy.readText() == csv.readText())
+        Thread.sleep(2000) // the table is drawn; a crash here fails the run
+        assertTrue(!screen.isFinishing)
+        screen.finish()
     }
 }
